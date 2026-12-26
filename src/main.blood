@@ -1,6 +1,6 @@
 namespace tagalong
 
-const VERSION: str = "0.1.0"
+const VERSION: str = "0.2.0"
 
 const USAGE: str = """
 Tagalong deploys tagged GitHub releases to this Windows server.
@@ -20,176 +20,142 @@ Tagalong deploys tagged GitHub releases to this Windows server.
 
 """
 
-fn app_names(home: Home) -> Vec<str> needs { std.sys.Fs } fails { Outage } {
+fn app_names(root: str) -> Vec<str> needs { std.sys.Fs } fails { Fault } {
     let out: Vec<str> = []
-    for e in std.sys.Fs.list(under(home.root, ["apps"])) catch { x => fail outage(x) } {
-        if !e.name.ends_with(".toml") { continue }
-        let name = e.name[0..e.name.len() - 5].clone()
+    for e in list(under(root, "apps"))? {
+        let name = std.text.strip_suffix(e.name, ".toml") catch { _ => continue }
         if valid_name(name) { out.push(name) }
     }
     out.sort()
     out
 }
 
-fn place(home: Home, name: str) -> Place needs { std.sys.Fs } fails { Outage } {
-    let p = Place { name: name.clone(), home: home.clone() }
-    if !valid_name(name) || !exists(p.config())? { fail Outage { message: "there's no app `$name`; add ${p.config()}" } }
-    p
-}
-
 fn print(text: str) needs { std.sys.Stdio } { let _ = try std.sys.Stdio.write_out(text) }
 
-/// Runs one poll under the app's lock and says what happened. Returns whether it went well.
-fn poll(p: Place) -> bool needs { Machine } {
-    try {
-        let outcome = std.sys.Fs.with_lock(p.lock(), .ExclusiveNonBlocking) { tick(p)? }?
-        !(outcome is .Failed { .. })
-    } catch {
-        Outage { message } => { say(p, "error: $message"); false }
-        std.sys.IoError { path, kind } => { say(p, "error: ${outage(std.sys.IoError { path, kind }).message}"); false }
-    }
-}
-
-struct Backoff { name: str, failures: u64, until: u64 }
-
-/// Minutes grow 1, 2, 4, 8 and stop at 15, so a broken app or a rate limit isn't hammered.
-pub fn backoff_seconds(failures: u64) -> u64 {
-    if failures == 0 { return 0 }
-    let minutes: u64 = 1
-    for _ in 1..std.num.min(failures, 5) { minutes *= 2 }
-    std.num.min(minutes, 15) * 60
-}
-
-fn unfinished(p: Place) -> bool needs { std.sys.Fs } {
-    try { !(load_state(p)?.in_progress is .None) } catch { Outage { .. } => false }
-}
-
-fn run(home: Home, every: u64) needs { Machine } {
-    let held: Map<str, Backoff> = Map.new()
-    print("tagalong $VERSION polling every $every seconds\n")
-    while true {
-        let names = app_names(home) catch { Outage { message } => {
-            print("$message\n")
-            []
-        } }
-        for name in names {
-            let b = held.lookup(name) ?? Backoff { name: name.clone(), failures: 0, until: 0 }
-            if std.sys.Clock.now() < b.until { continue }
-            let p = Place { name: name.clone(), home: home.clone() }
-            let good = poll(p)
-            let failures = if good { 0 } else { b.failures + 1 }
-            // An app that's down mid-switch can't wait for the backoff.
-            let wait = if !good && unfinished(p) { 10 } else { backoff_seconds(failures) }
-            held.insert(name.clone(), Backoff { name: name.clone(), failures, until: std.sys.Clock.now() + wait * SECOND })
-        }
-        pause(every.to_i64())
-    }
-}
-
-fn describe(p: Place) -> str needs { std.sys.Fs } fails { Outage } {
-    let s = load_state(p)?
-    let live = if s.active is .Some(a) { "${a.version} (deployment ${a.id})" } else { "nothing live" }
-    let out = "${p.name}: $live"
-    if s.pinned is .Some(v) { out.push(", pinned to $v") }
-    if s.in_progress is .Some(op) { out.push(", ${op.stage.label()} of ${op.version} in progress") }
-    out.push("\n")
-    for r in s.rejected { out.push("  rejected ${r.version} at ${r.stage.label()}: ${r.reason}\n") }
-    out
-}
-
-fn report(outcome: Outcome) -> u8 {
-    if outcome is .Failed { .. } { 1 } else { 0 }
-}
-
-fn read_stdin() -> str needs { std.sys.Stdio } fails { Outage } {
-    let buffer = std.bytes.Bytes.new()
-    while (std.sys.Stdio.read_in(mut buffer) catch { e => fail outage(e) }) > 0 {}
-    let text = buffer.to_str() catch { _ => fail Outage { message: "stdin isn't UTF-8 text" } }
-    // PowerShell pipes add a byte order mark or a line ending that nobody typed.
-    let bare = if text.starts_with("\u{feff}") { text[3..text.len()].clone() } else { text }
-    while bare.ends_with("\n") || bare.ends_with("\r") { bare = bare[0..bare.len() - 1].clone() }
-    bare
-}
-
-fn tail(text: str, count: u64) -> str {
-    let lines = text.lines()
-    let from = if lines.len() > count { lines.len() - count } else { 0 }
-    let out = ""
-    for i in from..lines.len() { out.push("${lines[i]}\n") }
-    out
-}
-
-fn init(home: Home) needs { Machine } fails { Outage } {
-    Platform.secure_folder(home.root, [])?
-    for d in ["apps", "bin", "logs", "secrets", "state"] { make_dir(under(home.root, [d.clone()]))? }
-    // Each app's folder gets its own rules; an existing parent may hold other things.
-    if !exists(home.apps)? { Platform.secure_folder(home.apps, [])? }
-}
-
-fn locked<E>(p: Place, work: || -> Outcome fails E) -> Outcome needs { std.sys.Fs } fails { Outage, E } {
-    std.sys.Fs.with_lock(p.lock(), .ExclusiveNonBlocking) { work()? } catch {
-        std.sys.IoError { path, kind } => fail outage(std.sys.IoError { path, kind })
+/// Does something to an app while no other tagalong process can.
+fn locked<E>(a: App, work: || -> Outcome fails E) -> Outcome needs { std.sys.Fs } fails { Fault, E } {
+    std.sys.Fs.with_lock(a.lock, .ExclusiveNonBlocking) { work()? } catch {
+        std.sys.IoError { path, kind } => fail io(std.sys.IoError { path, kind })
         _ => ?
     }
 }
 
-fn command(home: Home, args: Vec<str>) -> u8 needs { Machine } fails { Outage } {
+/// The exit code of a command on an app, after reporting how it failed.
+fn exit_code(a: App, result: Result<Outcome, Fault>) -> u8 needs { Machine } {
+    match result {
+        .Ok(outcome) => if outcome is .Failed { .. } { 1 } else { 0 },
+        .Err(e) => { say(a, "error: ${e.message}"); 1 }
+    }
+}
+
+/// Minutes grow 1, 2, 4, 8 and stop at 15, so a broken app or a rate limit isn't hammered.
+pub fn backoff_seconds(failures: u64) -> u64 {
+    if failures == 0 { 0 } else { 60 * std.num.min(15, 1 << std.num.min(failures - 1, 4)) }
+}
+
+@derive(Copy)
+struct Backoff { failures: u64, until: u64 }
+
+fn run(root: str, folder: str, every: u64) needs { Machine } {
+    let held: Map<str, Backoff> = Map.new()
+    print("tagalong $VERSION polling every $every seconds\n")
+    while true {
+        let names = app_names(root) catch { Fault { message, .. } => {
+            print("$message\n")
+            []
+        } }
+        for name in names {
+            let b = held.lookup(name) ?? Backoff { failures: 0, until: 0 }
+            if std.sys.Clock.now() < b.until { continue }
+            let a = App.at(root, folder, name)
+            let failures = if exit_code(a, try locked<Fault>(a) { tick(a)? }) == 0 { 0 } else { b.failures + 1 }
+            // An app that's down mid-switch can't wait for the backoff.
+            let down = failures > 0 && (try { !(load<State>(a.state)?.in_progress is .None) } catch { _ => false })
+            let wait = if down { 10 } else { backoff_seconds(failures) }
+            held.insert(name.clone(), Backoff { failures, until: std.sys.Clock.now() + wait * SECOND })
+        }
+        std.sys.Clock.sleep(std.time.seconds(every.to_i64()))
+    }
+}
+
+fn describe(a: App) -> str needs { std.sys.Fs } fails { Fault } {
+    let s = if exists(a.state)? { load<State>(a.state)? } else { State {} }
+    let out = "${a.name}: nothing live"
+    if s.active is .Some(l) { out = "${a.name}: ${l.version} in ${a.deployment(l.id)}, service ${service_of(a, l.id)?.name}" }
+    if s.pinned is .Some(v) { out.push(", pinned to $v") }
+    if s.in_progress is .Some(op) { out.push(", ${op.target.version} in progress") }
+    for r in s.rejected { out.push("\n  rejected ${r.version} at ${std.json.encode(r.stage).replace("\"", "")}: ${r.reason}") }
+    "$out\n"
+}
+
+fn read_stdin() -> str needs { std.sys.Stdio } fails { Fault } {
+    let buffer = std.bytes.Bytes.new()
+    while (std.sys.Stdio.read_in(mut buffer) catch { e => fail io(e) }) > 0 {}
+    // PowerShell pipes add a byte order mark or a line ending that nobody typed.
+    (buffer.to_str() catch { _ => fail trouble("stdin isn't UTF-8 text") }).trim_matches("\u{feff}\r\n")
+}
+
+fn command(args: Vec<str>) -> u8 needs { Machine, std.sys.Env } fails { Fault } {
+    let root = home()
     let verb = args.get_cloned(0) ?? "help"
     let first = args.get_cloned(1)
     let second = args.get_cloned(2)
     if verb == "version" { print("$VERSION\n"); return 0 }
-    if verb == "help" || verb == "--help" { print(USAGE); return 0 }
-    if verb == "init" { init(home)?; return 0 }
-    if verb == "run" {
-        let every = std.num.parse_u64(first ?? "60") catch { _ => 0 }
-        if every < 10 { fail Outage { message: "the interval must be a number of at least 10 seconds" } }
-        run(home, every)
+    if verb == "init" {
+        act(Task { op: "secure", path: root.clone() })?
+        for d in ["apps", "bin", "logs", "secrets", "state"] { make_dir(under(root, d))? }
+        // Each app's folder gets its own rules; an existing parent may hold other things.
+        if !exists(apps())? { act(Task { op: "secure", path: apps() })? }
         return 0
     }
-    if (verb == "poll" || verb == "status") && first is .None {
-        let good = true
-        for name in app_names(home)? {
-            let p = place(home, name)?
-            if verb == "poll" { if !poll(p) { good = false } } else { print(describe(p)?) }
-        }
-        return if good { 0 } else { 1 }
+    if verb == "run" {
+        let every = std.num.parse_u64(first ?? "60") catch { _ => 0 }
+        if every < 10 || every > 86400 { fail trouble("the interval must be 10 to 86400 seconds") }
+        run(root, apps(), every)
     }
-    let .Some(target) = first else { print(USAGE); return 2 }
+    if (verb == "poll" || verb == "status") && first is .None {
+        let code: u8 = 0
+        for name in app_names(root)? { code = std.num.max(code, command([verb.clone(), name.clone()])?) }
+        return code
+    }
+    let target = first ?? { print(USAGE); return 2 }
     if verb == "check" {
-        let _ = parse_recipe(read_file(target)?) catch { Invalid { message } => fail Outage { message: "$target: $message" }, Outage { message } => fail Outage { message } }
+        parse_recipe(read_file(target)?) catch { Fault { message, .. } => fail trouble("$target: $message") }
         print("$target is valid\n")
         return 0
     }
-    if verb == "secret" {
-        if target != "set" { print(USAGE); return 2 }
-        set_secret(home, second ?? "", read_stdin()?)?
+    if verb == "secret" && target == "set" {
+        let name = second ?? ""
+        let value = read_stdin()?
+        if !valid_name(name) || value.is_empty() { fail trouble("a secret needs a value, and a name of a-z, 0-9 and `-`") }
+        save_file(under(root, "secrets/$name"), encrypt(value)?)?
         return 0
     }
-    let p = place(home, target)?
-    if verb == "poll" { return if poll(p) { 0 } else { 1 } }
-    if verb == "status" { print(describe(p)?); return 0 }
-    if verb == "logs" { print(tail(read_file(p.log())?, 50)); return 0 }
-    if verb == "deploy" { return report(locked<Outage>(p) { deploy_now(p, second)? }?) }
+    let a = App.at(root, apps(), target)
+    if !valid_name(target) || !exists(a.config)? { fail trouble("there's no app `$target`; add ${a.config}") }
+    if verb == "status" { print(describe(a)?); return 0 }
+    if verb == "logs" {
+        let lines = read_file(a.log)?.lines()
+        print("${std.text.join(lines.slice(lines.len() - std.num.min(lines.len(), 50), lines.len()), "\n")}\n")
+        return 0
+    }
+    if verb == "poll" { return exit_code(a, try locked<Fault>(a) { tick(a)? }) }
+    if verb == "deploy" { return exit_code(a, try locked<Fault>(a) { deploy_now(a, second)? }) }
+    if verb == "pin" || verb == "unpin" { return exit_code(a, try locked<Fault>(a) { set_pin(a, verb == "pin")? }) }
     if verb == "rollback" {
-        let id: Option<u64> = if second is .Some(text) { .Some(std.num.parse_u64(text) catch { _ => fail Outage { message: "`$text` isn't a deployment number" } }) } else { .None }
-        return report(locked<Outage>(p) { rollback(p, id)? }?)
+        let id: Option<u64> = if second is .Some(text) { .Some(std.num.parse_u64(text) catch { _ => fail trouble("`$text` isn't a deployment number") }) } else { .None }
+        return exit_code(a, try locked<Fault>(a) { rollback(a, id)? })
     }
-    if verb == "pin" || verb == "unpin" { return report(locked<Outage>(p) { set_pin(p, verb == "pin")?; .Idle }?) }
-    if verb == "import" {
-        let .Some(from) = args.get_cloned(3) else { print(USAGE); return 2 }
-        return report(locked<Outage>(p) { import_volume(p, second ?? "", from)?; .Idle }?)
-    }
+    if verb == "import" { if args.get_cloned(3) is .Some(from) { return exit_code(a, try locked<Fault>(a) { import_volume(a, second ?? "", from)? }) } }
     print(USAGE)
     2
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, Curl, Windows } {
-        try { command(Home.find(), std.os.args())? } catch {
-            Outage { message } => {
-                std.sys.Stdio.eprintln("tagalong: $message")
-                1
-            }
-        }
+    provide { std.sys.Host, Curl, PowerShell } {
+        try { command(std.os.args())? } catch { Fault { message, .. } => {
+            std.sys.Stdio.eprintln("tagalong: $message")
+            1
+        } }
     }
 }

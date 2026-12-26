@@ -1,0 +1,181 @@
+namespace tagalong
+
+// A server on a real temporary disk, driven by a script with one step per line:
+//   publish <version> <health status> [extra files]   release a zip      withdraw <version>
+//   poll | deploy [version] | rollback | pin | unpin | import <dir>      each may end in `=> <start of the outcome>`
+//   app <version>|nothing          what the running service serves
+//   file <path> = <text>           lacks <path> <text>           no <path>           write <path> <text>           remove <path>
+//   fail cut|glitch <op> <n>       the nth call of an op fails; after a cut everything fails until `reboot`
+// Paths start in the temporary folder: `home`, `apps` or `sim`, which holds GitHub and the services.
+// The files sim/disk-full and sim/stuck make copies of b.txt, or deletions of deployments, fail.
+
+const RECIPE: str = """
+apiVersion: score.dev/v1b1
+metadata: {name: billing, annotations: {tagalong/release-command: './migrate.exe up'}}
+containers:
+  app:
+    image: "."
+    command: [./billing.exe]
+    variables: {DATABASE_URL: "$${resources.db.url}"}
+    volumes: {uploads: {source: "$${resources.uploads}"}}
+    readinessProbe: {httpGet: {path: /health, port: 8080}}
+resources: {db: {type: postgres}, uploads: {type: volume}}
+"""
+
+const CONFIG: str = """
+repo = "acme/billing"
+asset = "billing_{version}.zip"
+keep = 2
+health_timeout = 3
+resources.db.url = "secret:billing-db"
+"""
+
+fn has(path: str) -> bool needs { std.sys.Fs } { exists(path) catch { _ => false } }
+fn text(path: str) -> str needs { std.sys.Fs } { read_file(path) catch { _ => "" } }
+fn put(path: str, content: str) needs { std.sys.Fs } fails { Fault } {
+    make_dir(above(path))?
+    std.sys.write_text(path, content) catch { e => fail io(e) }
+}
+
+layer FakeGitHub(move sim: str): Fetch needs { std.sys.Fs } {
+    fn get(url: str, _accept: str, _token: Option<str>, etag: str) -> Reply fails { Fault } {
+        if url.contains("/commits/") { return Reply { status: 200, etag: "", wait: "", body: "c0ffee" } }
+        let body = text("$sim/releases.json")
+        let now = text_sha256(body)
+        Reply { status: if etag == now { 304 } else { 200 }, etag: now, wait: "", body }
+    }
+    fn download(url: str, _token: Option<str>, dest: str) fails { Fault } { let _ = std.sys.Fs.copy_file("$sim/$url", dest) catch { e => fail io(e) } }
+    fn probe(_health: Health) -> u64 { std.num.parse_u64(text("${text("$sim/serving")}/http-status")) catch { _ => 0 } }
+}
+
+layer FakeWindows(move sim: str): Windows needs { std.sys.Fs } {
+    fn run(task: Task) -> str fails { Fault } {
+        if has("$sim/dead") { fail trouble("the power is off") }
+        let plan = "${text("$sim/fail-on")}  ".split(" ")
+        if plan[1] == task.op {
+            let left = std.num.parse_u64(plan[2]) catch { _ => 1 }
+            put("$sim/fail-on", if left > 1 { "${plan[0]} ${plan[1]} ${left - 1}" } else { "" })?
+            if left == 1 {
+                if plan[0] == "cut" { put("$sim/dead", "")? }
+                fail trouble("${plan[0]} at ${task.op}")
+            }
+        }
+        match task.op {
+            "link" => std.sys.Fs.symlink(task.target, task.path) catch { e => fail io(e) },
+            "unlink" => {
+                let info = std.sys.Fs.lstat(task.path) catch { _ => return "" }
+                if info.kind is .Symlink { std.sys.Fs.remove(task.path) catch { e => fail io(e) } }
+            }
+            "secure" => make_dir(task.path)?,
+            "encrypt" => return "sealed:${task.text}",
+            "decrypt" => return std.enc.base64_str(task.text.replace("sealed:", ""), .Standard),
+            _ => {}
+        }
+        let s = task.service.clone() ?? return ""
+        let state = "$sim/${s.name}.state"
+        match task.op {
+            "apply" => {
+                if text(state) == "running" { fail trouble("${s.name} was changed while it ran") }
+                save("$sim/${s.name}.json", s)?
+                put(state, "done")?
+            }
+            "start" => {
+                let folder = load<Service>("$sim/${s.name}.json")?.folder
+                put("$sim/starts", "${text("$sim/starts")} ${s.name}")?
+                if s.automatic {
+                    put("$sim/serving", folder)?
+                    put(state, if has("$folder/crashes") { "failed" } else { "running" })?
+                } else { put(state, if has("$folder/release-fails") { "failed" } else if has("$folder/release-hangs") { "running" } else { "done" })? }
+            }
+            "stop" => { if has(state) { put(state, "done")? } }
+            "remove" => for path in [state, "$sim/${s.name}.json"] { let _ = try std.sys.Fs.remove(path) },
+            "state" => return if has(state) { text(state) } else { "missing" },
+            _ => {}
+        }
+        ""
+    }
+}
+
+layer BadDisk(move sim: str): std.sys.Fs needs { std.sys.Fs } {
+    fn copy_file_with(from: str, to: str, opts: std.sys.CopyOptions) -> u64 fails { std.sys.IoError } {
+        if to.ends_with("b.txt") && std.sys.Fs.exists("$sim/disk-full")? { fail std.sys.io(.Denied, to) }
+        std.sys.Fs.copy_file_with(from, to, opts)?
+    }
+    fn remove_tree(path: str) fails { std.sys.IoError } {
+        if path.contains("deployments/") && std.sys.Fs.exists(path)? && std.sys.Fs.exists("$sim/stuck")? { fail std.sys.io(.Denied, path) }
+        std.sys.Fs.remove_tree(path)?
+    }
+    ..
+}
+
+fn publish(sim: str, words: Vec<str>) needs { std.sys.Fs } fails { Fault, zip.Error } {
+    let version = words[1]
+    let bundle = zip.Archive.new()
+    bundle.put("score.yaml", RECIPE, .Deflated)?
+    for exe in ["billing.exe", "migrate.exe"] { bundle.put(exe, version, .Deflated)? }
+    bundle.put("http-status", words[2], .Stored)?
+    for i in 3..words.len() { bundle.put(words[i], "from the zip", .Stored)? }
+    let bytes = zip.Archive.to_bytes(bundle)
+    let name = "billing_$version.zip"
+    std.sys.Fs.write("$sim/$name", bytes) catch { e => fail io(e) }
+    let all = if has("$sim/releases.json") { load<Vec<Release>>("$sim/releases.json")? } else { [] }
+    all.push(Release { tag_name: "v$version", assets: [Asset { name: name.clone(), url: name, state: "uploaded", digest: .Some("sha256:${std.enc.hex_32(std.crypto.sha256(bytes))}") }] })
+    save("$sim/releases.json", all)?
+}
+
+fn outcome(r: Result<Outcome, Fault>) -> str {
+    match r { .Ok(.Idle) => "idle", .Ok(.Live { version }) => "live $version", .Ok(.Failed { reason }) => "failed: $reason", .Err(e) => "error: ${e.message}" }
+}
+
+/// Runs one step and returns what it showed, next to what the script wants.
+fn step(root: str, a: App, line: str) -> (str, str) needs { Machine } fails { Fault, zip.Error } {
+    let cut = line.split_once(" => ") catch { _ => std.text.Pair { before: line.clone(), after: "" } }
+    let w = cut.before.trim().split(" ")
+    let arg = if w.len() > 1 { w[1].clone() } else { "" }
+    let path = "$root/$arg"
+    let named: Option<str> = if arg.is_empty() { .None } else { .Some(arg.clone()) }
+    match w[0] {
+        "publish" => publish("$root/sim", w)?,
+        "withdraw" => { let all = load<Vec<Release>>("$root/sim/releases.json")?; save("$root/sim/releases.json", all.filter { r => r.tag_name != "v$arg" })? }
+        "config" => put(a.config, "$CONFIG\n${std.text.join(w.slice(1, w.len()), " ").replace("; ", "\n")}\n")?,
+        "write" => put(path, w[2])?,
+        "remove" => std.sys.Fs.remove_tree(path) catch { e => fail io(e) },
+        "fail" => put("$root/sim/fail-on", std.text.join(w.slice(1, 4), " "))?,
+        "reboot" => for f in ["dead", "fail-on"] { let _ = try std.sys.Fs.remove("$root/sim/$f") },
+        "file" => return (text(path), w[3].clone()),
+        "no" => return (if has(path) { "$arg exists" } else { "" }, ""),
+        "lacks" => return (if text(path).contains(w[2]) { "$arg holds ${w[2]}" } else { "" }, ""),
+        "app" => return (if text("$root/sim/tagalong-billing.state") == "running" { text("${text("$root/sim/serving")}/billing.exe") } else { "nothing" }, arg),
+        "poll" => return (outcome(try tick(a)), cut.after),
+        "deploy" => return (outcome(try deploy_now(a, named)), cut.after),
+        "rollback" => return (outcome(try rollback(a, .None)), cut.after),
+        "pin" | "unpin" => return (outcome(try set_pin(a, w[0] == "pin")), cut.after),
+        "import" => return (outcome(try import_volume(a, "uploads", path)), cut.after),
+        _ => fail trouble("unknown step `$line`"),
+    }
+    ("", "")
+}
+
+/// Runs a script on a fresh server. The first step that goes wrong is printed.
+fn play(script: str) -> bool needs { std.sys.Host } {
+    let problem = try {
+        let t = std.r#test.TempDir.with_prefix("tagalong")?
+        defer std.r#test.TempDir.close(move t)?
+        let root = t.path().clone()
+        provide { FakeGitHub("$root/sim"), FakeWindows("$root/sim"), BadDisk("$root/sim") } {
+            let a = App.at("$root/home", "$root/apps", "billing")
+            for d in ["home/logs", "home/state", "sim"] { make_dir("$root/$d")? }
+            put(a.config, CONFIG)?
+            put("$root/home/secrets/billing-db", "sealed:postgres://p&w")?
+            for line in script.lines() {
+                if line.trim().is_empty() { continue }
+                let (got, want) = step(root, a, line.trim())?
+                let quiet = line.trim().starts_with("no ") || line.trim().starts_with("lacks ")
+                if !got.starts_with(want) || (quiet && !got.is_empty()) { fail trouble("`${line.trim()}` got `$got`") }
+            }
+        }
+        ""
+    } catch { Fault { message, .. } => "stopped: $message", _ => "stopped: the test itself failed" }
+    if !problem.is_empty() { std.sys.Stdio.eprintln("WRONG $problem") }
+    problem.is_empty()
+}

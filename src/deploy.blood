@@ -1,0 +1,398 @@
+namespace tagalong
+
+/// Everything a deployment touches.
+pub bundle Machine = { std.sys.Fs, std.sys.Clock, std.sys.Stdio, Fetch, Windows }
+
+pub enum Outcome { Idle, Live { version: str }, Failed { reason: str } }
+
+/// Follows `secret:NAME` to the encrypted file; any other text stands for itself.
+fn reveal(a: App, value: str) -> str needs { std.sys.Fs, Windows } fails { Fault } {
+    let name = std.text.strip_prefix(value, "secret:") catch { _ => return value.clone() }
+    let path = under(a.root, "secrets/$name")
+    if !valid_name(name) || !exists(path)? { fail trouble("secret `$name` doesn't exist; run `tagalong secret set $name`") }
+    decrypt(read_file(path)?)?
+}
+
+fn reveal_any(a: App, value: Option<str>) -> Option<str> needs { std.sys.Fs, Windows } fails { Fault } {
+    .Some(reveal(a, value.clone() ?? return .None)?)
+}
+
+pub fn load_config(a: App) -> Config needs { std.sys.Fs } fails { Fault } {
+    let text = read_file(a.config)?
+    parse_config(text) catch { Fault { message, .. } => fail trouble("${a.config}: $message") }
+}
+
+/// Loads the state and first finishes what an interrupted run left behind.
+pub fn open(a: App) -> State needs { Machine } fails { Fault } {
+    let state = if exists(a.state)? { load<State>(a.state)? } else { State {} }
+    if state.schema != 2 { fail trouble("${a.state} was written by another version of Tagalong") }
+    recover(a, mut state)?
+    state
+}
+
+fn volume_path(a: App, config: Config, resource: str) -> str {
+    let settings = config.resources.lookup(resource) ?? Map.new()
+    settings.lookup("path") ?? under(a.data, resource)
+}
+
+/// Creates a folder for the app to write to, filled from `seed`. It's built under another name that
+/// only administrators can open and renamed when it's complete, so a crash never leaves half of it.
+/// An existing volume is never opened again. Returns whether it was created.
+fn ensure_volume(a: App, path: str, seed: Option<str>, mut state: State) -> bool needs { Machine } fails { Fault } {
+    let known = state.volumes.contains(path)
+    let building = "$path.new"
+    if exists(path)? {
+        if known { return false }
+        fail trouble("$path exists, but Tagalong didn't create it; move it away and use `tagalong import`")
+    }
+    if known && !exists(building)? { fail trouble("volume $path is missing; put it back, or remove it from ${a.state} to start empty") }
+    remove_dir(building)?
+    if !exists(above(path))? { act(Task { op: "secure", path: above(path) })? }
+    act(Task { op: "secure", path: building.clone() })?
+    if !known {
+        state.volumes.push(path.clone())
+        save(a.state, state)?
+    }
+    if seed is .Some(from) { copy_tree(from, building) catch { std.sys.IoError { path: at, kind } => fail io(std.sys.IoError { path: at, kind }), _ => ? } }
+    act(Task { op: "grant", path: building.clone(), group: a.group.clone() })?
+    std.sys.Fs.rename(building, path) catch { e => fail io(e) }
+    true
+}
+
+/// Links the declared folders to storage that outlives this deployment.
+fn mount(a: App, config: Config, recipe: Recipe, folder: str, mut state: State) needs { Machine } fails { Fault } {
+    for target in recipe.volumes.keys() {
+        let name = recipe.volumes.lookup(target) ?? continue
+        let inside = under(folder, target)
+        let shipped = exists(inside)?
+        if shipped {
+            let info = std.sys.Fs.lstat(inside) catch { e => fail io(e) }
+            if !(info.kind is .Dir) { fail reject("volume $target is a file in the zip, not a folder") }
+        }
+        let storage = volume_path(a, config, name)
+        let created = ensure_volume(a, storage, if shipped { .Some(inside.clone()) } else { .None }, mut state)?
+        if shipped {
+            say(a, if created { "filled volume `$name` from $target in the zip" } else { "kept volume `$name`; ignored $target in the zip" })
+            remove_dir(inside)?
+        }
+        make_dir(above(inside))?
+        act(Task { op: "link", path: inside, target: storage })?
+    }
+}
+
+/// Finds a program in the deployment, or leaves a bare name such as `node` for `PATH`.
+fn find_program(folder: str, program: str) -> str needs { std.sys.Fs } fails { Fault } {
+    let name = std.text.strip_prefix(program, "./") catch { _ => program.clone() }
+    let bare = !has_any(program, "/\\:")
+    let inside = under(folder, safe_relative(name)?)
+    if exists(inside)? { return inside }
+    if bare && exists("$inside.exe")? { return "$inside.exe" }
+    if !bare { fail reject("the command `$program` isn't in the zip") }
+    program.clone()
+}
+
+/// The folder holds the service managers' own files. It's shared by all deployments, so a service
+/// is pointed at a deployment only while it's stopped.
+fn control(a: App, op: str, service: Service) -> str needs { std.sys.Fs, Windows } fails { Fault } {
+    let password = if op == "apply" { reveal_any(a, service.password)? } else { Option<str>.None }
+    let task = Task { op: op.clone(), path: under(a.folder, "service"), target: under(a.root, "bin"), group: a.group.clone(), service: .Some(Service { password, ..service.clone() }) }
+    Windows.run(task)?
+}
+
+/// Polls every second until `done` or the time is up. Returns whether it got done.
+fn wait<E>(seconds: u64, done: || -> bool fails E) -> bool needs { std.sys.Clock } fails { E } {
+    let deadline = std.sys.Clock.now() + seconds * SECOND
+    while !done()? {
+        if std.sys.Clock.now() > deadline { return false }
+        std.sys.Clock.sleep(std.time.seconds(1))
+    }
+    true
+}
+
+/// Records the stage before its work starts, so a crash is always found at or before the damage.
+fn enter(a: App, mut state: State, stage: Stage) -> Operation needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { Fault } {
+    let op = state.in_progress.clone() ?? fail trouble("no operation in progress")
+    op.stage = stage
+    state.in_progress = .Some(op.clone())
+    save(a.state, state)?
+    say(a, "[${op.target.id}] ${std.json.encode(stage).replace("\"", "")} ${op.target.version}")
+    op
+}
+
+/// Builds the whole deployment beside the running one. Nothing here touches the live app.
+fn prepare(a: App, config: Config, c: Candidate, mut state: State) needs { Machine } fails { Fault } {
+    let id = enter(a, mut state, .DownloadBundle)?.target.id
+    let folder = a.deployment(id)
+    // The rules come first, so nothing is ever written where others can reach it.
+    act(Task { op: "secure", path: a.folder.clone(), group: a.group.clone() })?
+    remove_dir(folder)?
+    make_dir(above(folder))?
+    make_dir(a.data)?
+    let scratch = under(a.data, "_app")
+    let _ = ensure_volume(a, a.logs, .None, mut state)?
+    let _ = ensure_volume(a, scratch, .None, mut state)?
+    let token = reveal_any(a, config.token)?
+    let commit = commit_of(config, token, c.tag)?
+    let bundle = "$folder.zip"
+    Fetch.download(c.asset.url, token, bundle)?
+    let sha256 = file_sha256(bundle) catch { e => fail io(e) }
+    match c.asset.digest {
+        .Some(digest) => { if digest != "sha256:$sha256" { fail trouble("${c.asset.name} doesn't match GitHub's digest: expected $digest, got sha256:$sha256") } }
+        .None => {
+            if !config.allow_missing_digest { fail reject("${c.asset.name} has no SHA-256 digest on GitHub; set allow_missing_digest = true to accept it") }
+            say(a, "warning: ${c.asset.name} has no digest on GitHub, so its content is unverified")
+        }
+    }
+
+    let _ = enter(a, mut state, .Install)?
+    unzip(bundle, folder, config.strip)?
+    std.sys.Fs.remove(bundle) catch { e => fail io(e) }
+    let bundled = config.score == "bundled"
+    let path = if bundled { under(folder, "score.yaml") } else { config.score.clone() }
+    if bundled && !exists(path)? { fail reject("the zip has no score.yaml; keep one on the server and set `score`") }
+    let score = read_file(path)?
+    let recipe = parse_recipe(score)?
+
+    let values: Map<str, str> = Map.new()
+    values.insert("metadata.name", recipe.name.clone())
+    for name in config.resources.keys() {
+        let settings = config.resources.lookup(name) ?? continue
+        for key in settings.keys() { values.insert("resources.$name.$key", reveal(a, settings.lookup(key) ?? "")?) }
+    }
+    let env: Map<str, str> = Map.new()
+    env.insert("DATA_DIR", scratch)
+    for key in recipe.env.keys() { env.insert(key.clone(), fill(recipe.env.lookup(key) ?? "", values)?) }
+    let service = service_for(a, config, folder, recipe.command, values, env)?
+    save(a.record(id), Deployment {
+        id, version: c.version.clone(), tag: c.tag.clone(), commit, asset: c.asset.name.clone(), digest: c.asset.digest.clone(), sha256
+        score_sha256: text_sha256(score), config_sha256: text_sha256(read_file(a.config)?), created: std.time.format_rfc3339(std.sys.Clock.wall())
+        links: recipe.volumes.keys(), health: recipe.health.clone(), service: service.clone()
+    })?
+    mount(a, config, recipe, folder, mut state)?
+    if recipe.release_command.is_empty() { return }
+
+    // Migrations run as a one-shot service, so they never have the agent's rights. That always
+    // takes WinSW, which reports the command's exit code and needs no cooperation from it.
+    let once = service_for(a, config, folder, recipe.release_command, values, env)?
+    once = Service { name: a.release_service(), manager: "winsw", automatic: false, ..once }
+    let _ = enter(a, mut state, .AfterInstall)?
+    for op in ["stop", "apply", "start"] { let _ = control(a, op, once)? }
+    let result = ""
+    let ended = wait<Fault>(config.release_timeout) {
+        result = control(a, "state", once)?
+        result != "running" && result != "pending"
+    }?
+    if !ended {
+        let _ = control(a, "stop", once)?
+        fail reject("the release command took longer than ${config.release_timeout} seconds")
+    }
+    if result != "done" { fail reject("the release command failed; see ${a.logs}") }
+}
+
+fn App.release_service(a: App) -> str { "${a.group}-release" }
+
+fn service_for(a: App, config: Config, folder: str, command: Vec<str>, values: Map<str, str>, env: Map<str, str>) -> Service needs { std.sys.Fs } fails { Fault } {
+    let s = config.service.clone()
+    let program = find_program(folder, fill(command[0], values)?)?
+    if s.manager == "native" && !program.starts_with(folder) { fail trouble("service.manager = \"native\" needs a program from the zip, not `$program`") }
+    let args: Vec<str> = []
+    for i in 1..command.len() { args.push(quote_arg(fill(command[i], values)?)) }
+    Service {
+        name: s.name ?? a.group.clone(), manager: s.manager, program, arguments: std.text.join(args, " "), folder: folder.clone()
+        logs: a.logs.clone(), env: env.clone(), account: s.account, password: s.password, automatic: true
+    }
+}
+
+fn service_of(a: App, id: u64) -> Service needs { std.sys.Fs } fails { Fault } { load<Deployment>(a.record(id))?.service }
+
+/// Removes the service of a deployment that's no longer live, unless the live one uses it too.
+fn retire(a: App, id: u64, live: Option<Active>) needs { Machine } fails { Fault } {
+    let old = service_of(a, id)?
+    if live is .Some(l) { if service_of(a, l.id)?.name == old.name { return } }
+    for op in ["stop", "remove"] { let _ = control(a, op, old)? }
+}
+
+/// Waits until the app is healthy. `.Some(reason)` means it isn't.
+fn unhealthy(a: App, id: u64, timeout: u64) -> Option<str> needs { Machine } fails { Fault } {
+    let d = load<Deployment>(a.record(id))?
+    let steady: u64 = 0
+    let last = ""
+    let healthy = wait<Fault>(timeout) {
+        // The service must be up too, or another program on the port could answer for it.
+        let running = control(a, "state", d.service)? == "running"
+        steady = if running { steady + 1 } else { 0 }
+        last = "the service isn't running"
+        let ok = running && steady >= 5
+        if running { if d.health is .Some(h) {
+            let status = Fetch.probe(h)
+            ok = status >= 200 && status < 400
+            last = if status == 0 { "nothing answered on port ${h.port}" } else { "${h.path} answered HTTP $status" }
+        } }
+        ok
+    }?
+    if healthy { .None } else { .Some("$last after $timeout seconds") }
+}
+
+/// Deletes a deployment that isn't live. A leftover does no harm, so a failure is only logged; the
+/// next successful deploy tries again.
+fn discard(a: App, id: u64) needs { Machine } {
+    try {
+        // Deleting a folder should never follow the links in it, but the app's data hangs on that.
+        // So the links go first, by other means, and nothing is deleted unless that worked.
+        if exists(a.record(id))? {
+            for l in load<Deployment>(a.record(id))?.links { act(Task { op: "unlink", path: under(a.deployment(id), l) })? }
+        }
+        remove_dir(a.deployment(id))?
+        for path in ["${a.deployment(id)}.zip", a.record(id)] { if exists(path)? { std.sys.Fs.remove(path) catch { e => fail io(e) } } }
+    } catch { Fault { message, .. } => say(a, "can't remove deployment $id yet: $message") }
+}
+
+/// Ends the operation without going live. Saved before the cleanup, so a cleanup that keeps failing
+/// can't restart the app every poll.
+fn abandon(a: App, mut state: State, op: Operation) needs { Machine } fails { Fault } {
+    state.in_progress = .None
+    save(a.state, state)?
+    if op.creates { discard(a, op.target.id) }
+}
+
+/// Undoes an interrupted operation. Interruption isn't the release's fault, so it isn't rejected.
+fn recover(a: App, mut state: State) needs { Machine } fails { Fault } {
+    let op = state.in_progress.clone() ?? return
+    say(a, "[${op.target.id}] recovering from an interruption")
+    if op.stage.is_live() { restore(a, op)? }
+    else if exists(a.record(op.target.id))? { let _ = control(a, "stop", Service { name: a.release_service(), ..service_of(a, op.target.id)? })? }
+    abandon(a, mut state, op)?
+}
+
+/// Puts the previous version back, or takes the app down when there was none.
+fn restore(a: App, op: Operation) needs { Machine } fails { Fault } {
+    if op.previous is .Some(p) {
+        say(a, "restoring ${p.version} from deployment ${p.id}")
+        // The two may have different services, and both must be down before either starts.
+        let _ = control(a, "stop", service_of(a, op.target.id)?)?
+        for step in ["stop", "apply", "start"] { let _ = control(a, step, service_of(a, p.id)?)? }
+    }
+    retire(a, op.target.id, op.previous)?
+}
+
+/// The part with downtime: stop, switch, start, check. It ends live on the target or back on the
+/// previous version.
+fn go_live(a: App, config: Config, mut state: State) -> Outcome needs { Machine } fails { Fault } {
+    let op = enter(a, mut state, .ApplicationStop)?
+    if op.previous is .Some(p) { let _ = control(a, "stop", service_of(a, p.id)?)? }
+    let _ = enter(a, mut state, .ApplicationStart)?
+    let service = service_of(a, op.target.id)?
+    for step in ["stop", "apply"] { let _ = control(a, step, service)? }
+    let trouble_: Option<str> = try { let _ = control(a, "start", service)?; .None } catch { Fault { message, .. } => .Some(message) }
+    if trouble_ is .None {
+        op = enter(a, mut state, .ValidateService)?
+        trouble_ = unhealthy(a, op.target.id, config.health_timeout)?
+    }
+    if trouble_ is .Some(reason) {
+        say(a, "[${op.target.id}] ${op.target.version} failed: $reason")
+        restore(a, op)?
+        if op.creates { state.rejected.push(Rejected { version: op.target.version.clone(), digest: load<Deployment>(a.record(op.target.id))?.digest, stage: op.stage, reason: reason.clone() }) }
+        abandon(a, mut state, op)?
+        return .Failed { reason }
+    }
+    if op.previous is .Some(p) { retire(a, p.id, .Some(op.target.clone()))? }
+    state.active = .Some(op.target.clone())
+    if op.creates { state.history.push(op.target.clone()) }
+    state.pinned = op.pin.clone()
+    state.in_progress = .None
+    save(a.state, state)?
+    say(a, "[${op.target.id}] ${op.target.version} is live")
+    .Live { version: op.target.version }
+}
+
+/// Deploys one candidate from download to health check.
+fn deploy(a: App, config: Config, c: Candidate, pin: Option<str>, mut state: State) -> Outcome needs { Machine } fails { Fault } {
+    let target = Active { id: state.next_id, version: c.version.clone() }
+    state.next_id += 1
+    state.in_progress = .Some(Operation { target, previous: state.active.clone(), stage: .DownloadBundle, creates: true, pin: pin.clone() })
+    let outcome = try {
+        prepare(a, config, c, mut state)?
+        go_live(a, config, mut state)?
+    } catch { Fault { message, release } => {
+        // The cause is logged first, because the cleanup can fail for the same reason.
+        say(a, "stopped: $message")
+        if release { if state.in_progress is .Some(op) {
+            state.rejected.push(Rejected { version: c.version.clone(), digest: c.asset.digest.clone(), stage: op.stage, reason: message.clone() })
+        } }
+        recover(a, mut state)?
+        if !release { fail trouble(message) }
+        Outcome.Failed { reason: message }
+    } }
+    if outcome is .Live { .. } { prune(a, config.keep, mut state) catch { Fault { message, .. } => say(a, "can't clean up yet: $message") } }
+    outcome
+}
+
+/// Deletes everything but the newest `keep` deployments that have been live, including leftovers of
+/// failed ones. It runs right after a deploy, so the live one is always the newest.
+fn prune(a: App, keep: u64, mut state: State) needs { Machine } fails { Fault } {
+    let count = state.history.len()
+    if count > keep { state.history = state.history.slice(count - keep, count) }
+    save(a.state, state)?
+    for e in list(above(a.deployment(0)))? {
+        let id = std.num.parse_u64(e.name) catch { _ => continue }
+        if !(state.history.any { h => h.id == id }) { discard(a, id) }
+    }
+}
+
+fn newest(a: App, config: Config) -> Vec<Release> needs { Machine } fails { Fault } { releases(a, config, reveal_any(a, config.token)?)? }
+
+/// One poll of one app.
+pub fn tick(a: App) -> Outcome needs { Machine } fails { Fault } {
+    let state = open(a)?
+    let config = load_config(a)?
+    if !(state.pinned is .None) || !config.automatic { return .Idle }
+    let c = plan(newest(a, config)?, config, state) ?? return .Idle
+    deploy(a, config, c, .None, mut state)?
+}
+
+/// A deploy someone asked for. Naming a version pins it; asking for the newest unpins the app.
+pub fn deploy_now(a: App, version: Option<str>) -> Outcome needs { Machine } fails { Fault } {
+    let state = open(a)?
+    let config = load_config(a)?
+    let c = find(newest(a, config)?, config, version, []) ?? fail trouble("no matching release has the asset `${config.asset}`")
+    state.rejected.retain { r => r.version != c.version }
+    deploy(a, config, c, version, mut state)?
+}
+
+/// Goes back to a deployment that's still on disk and pins it, so the next poll doesn't undo it.
+pub fn rollback(a: App, wanted: Option<u64>) -> Outcome needs { Machine } fails { Fault } {
+    let state = open(a)?
+    let config = load_config(a)?
+    let active = state.active.clone() ?? fail trouble("nothing is deployed yet")
+    let fitting = state.history.filter { h => if wanted is .Some(id) { h.id == id && id != active.id } else { h.id < active.id } }
+    if fitting.is_empty() { fail trouble("there's no such earlier deployment on this server") }
+    let target = fitting[fitting.len() - 1].clone()
+    state.in_progress = .Some(Operation { pin: .Some(target.version.clone()), target, previous: .Some(active), stage: .ApplicationStop, creates: false })
+    go_live(a, config, mut state) catch { Fault { message, .. } => {
+        say(a, "stopped: $message")
+        recover(a, mut state)?
+        fail trouble(message)
+    } }
+}
+
+pub fn set_pin(a: App, pinned: bool) -> Outcome needs { Machine } fails { Fault } {
+    let state = open(a)?
+    let active = state.active.clone() ?? fail trouble("nothing is deployed yet")
+    state.pinned = if pinned { .Some(active.version) } else { .None }
+    save(a.state, state)?
+    .Idle
+}
+
+/// Creates a volume from existing data, before an app's first deployment.
+pub fn import_volume(a: App, resource: str, from: str) -> Outcome needs { Machine } fails { Fault } {
+    let state = open(a)?
+    let storage = volume_path(a, load_config(a)?, resource)
+    if !valid_name(resource) { fail trouble("`$resource` isn't a valid resource name") }
+    if exists(storage)? { fail trouble("$storage already exists; Tagalong won't overwrite it") }
+    if !exists(from)? { fail trouble("$from doesn't exist") }
+    act(Task { op: "secure", path: a.folder.clone(), group: a.group.clone() })?
+    make_dir(a.data)?
+    let _ = ensure_volume(a, storage, .Some(from.clone()), mut state)?
+    say(a, "imported $from into volume `$resource`")
+    .Idle
+}
