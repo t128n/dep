@@ -19,6 +19,8 @@ pub struct AppConfig {
     health_timeout: u64
     release_timeout: u64
     allow_missing_digest: bool
+    /// False keeps polls from deploying; `tagalong deploy` still works.
+    automatic: bool
     resources: Vec<ResourceConfig>
 }
 
@@ -57,6 +59,11 @@ fn number_or(doc: toml.Value, key: str, fallback: u64) -> u64 fails { Invalid } 
     n.to_u64()
 }
 
+fn flag_or(doc: toml.Value, key: str, fallback: bool) -> bool fails { Invalid } {
+    if doc.get(key) is .None { return fallback }
+    doc.get_bool(key) ?? fail Invalid { message: "`$key` must be true or false" }
+}
+
 fn optional_text(doc: toml.Value, key: str) -> Option<str> fails { Invalid } {
     if doc.get(key) is .None { return .None }
     .Some(text_or(doc, key, "")?)
@@ -81,7 +88,7 @@ fn parse_resources(doc: toml.Value) -> Vec<ResourceConfig> fails { Invalid } {
 pub fn parse_config(name: str, text: str) -> AppConfig fails { Invalid } {
     if !valid_name(name) { fail Invalid { message: "app name `$name` must use a-z, 0-9 and `-`" } }
     let doc = toml.parse(text) catch { toml.Error { line, msg, .. } => fail Invalid { message: "line $line: $msg" } }
-    let known: Vec<str> = ["host", "repo", "token", "tag", "asset", "score", "strip", "keep", "health_timeout", "release_timeout", "allow_missing_digest", "resources"]
+    let known: Vec<str> = ["host", "repo", "token", "tag", "asset", "score", "strip", "keep", "health_timeout", "release_timeout", "allow_missing_digest", "automatic", "resources"]
     if doc is .Table(entries) {
         for e in entries {
             if !known.contains(e.key) { fail Invalid { message: "unknown setting `${e.key}`" } }
@@ -98,9 +105,6 @@ pub fn parse_config(name: str, text: str) -> AppConfig fails { Invalid } {
     let score = text_or(doc, "score", "bundled")?
     let keep = number_or(doc, "keep", 3)?
     if keep == 0 { fail Invalid { message: "`keep` must be at least 1" } }
-    if !(doc.get("allow_missing_digest") is .None) && doc.get_bool("allow_missing_digest") is .None {
-        fail Invalid { message: "`allow_missing_digest` must be true or false" }
-    }
     AppConfig {
         name: name.clone()
         token: optional_text(doc, "token")?
@@ -108,7 +112,8 @@ pub fn parse_config(name: str, text: str) -> AppConfig fails { Invalid } {
         strip: number_or(doc, "strip", 0)?
         health_timeout: number_or(doc, "health_timeout", 60)?
         release_timeout: number_or(doc, "release_timeout", 600)?
-        allow_missing_digest: doc.get_bool("allow_missing_digest") ?? false
+        allow_missing_digest: flag_or(doc, "allow_missing_digest", false)?
+        automatic: flag_or(doc, "automatic", true)?
         resources: parse_resources(doc)?
         host, repo, tag, asset, keep
     }

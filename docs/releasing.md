@@ -19,7 +19,7 @@ jobs:
       tag: ${{ github.ref_name }}
 ```
 
-Pin `@main` to a commit SHA once you depend on it.
+Pin `@main` to a commit SHA once you depend on it. The workflow builds without a write token, and a second job publishes the zip.
 
 The zip is named `billing-0.2.0-windows-x64.zip`. If the repository has no `score.yaml`, the workflow writes a minimal one from what it finds:
 

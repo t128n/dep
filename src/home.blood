@@ -15,7 +15,14 @@ pub fn Home.find() -> Home needs { std.sys.Env } {
 fn under(base: str, parts: Vec<str>) -> str {
     let out = base.clone()
     for p in parts { out = std.path.join(out, p) }
-    std.path.normalize(out)
+    let clean = std.path.normalize(out)
+    // Services and junctions want one kind of separator.
+    if std.path.host_flavor() is .Windows { clean.replace("/", "\\") } else { clean }
+}
+
+/// The folder that holds `path`, for this system's separators. `std.path.parent` only knows `/`.
+pub fn above(path: str) -> str {
+    std.path.parent_in(std.path.host_flavor(), path) catch { NotFound { .. } => path.clone() }
 }
 
 /// The paths of one app.
@@ -29,7 +36,11 @@ pub fn Place.log(p: Place) -> str { under(p.home.root, ["logs", "${p.name}.log"]
 pub fn Place.folder(p: Place) -> str { under(p.home.apps, [p.name.clone()]) }
 pub fn Place.current(p: Place) -> str { under(p.folder(), ["current"]) }
 pub fn Place.logs(p: Place) -> str { under(p.folder(), ["logs"]) }
+/// Holds the app's volumes. Only the folders inside it are writable, so an app can't replace one
+/// with a link that the agent would follow.
 pub fn Place.data(p: Place) -> str { under(p.folder(), ["data"]) }
+/// `DATA_DIR`. No resource can be called `_app`.
+pub fn Place.scratch(p: Place) -> str { under(p.data(), ["_app"]) }
 pub fn Place.deployments(p: Place) -> str { under(p.folder(), ["deployments"]) }
 pub fn Place.deployment(p: Place, id: u64) -> str { under(p.deployments(), ["$id"]) }
 pub fn Place.service(p: Place) -> str { "tagalong-${p.name}" }
@@ -124,6 +135,7 @@ pub fn unzip(archive: str, dest: str, strip: u64) needs { std.sys.Fs } fails { I
     let opened = zip.Archive.from_bytes_with(raw, options) catch { e => fail Invalid { message: "can't read the zip: $e" } }
     let paths: Vec<str> = []
     let seen: Set<str> = Set.new()
+    let folders: Set<str> = Set.new()
     for entry in opened.entries() {
         let name = entry.path.replace("\\", "/")
         let folder = name.ends_with("/")
@@ -139,13 +151,21 @@ pub fn unzip(archive: str, dest: str, strip: u64) needs { std.sys.Fs } fails { I
         for i in strip..parts.len() { kept.push(parts[i].clone()) }
         let path = std.text.join(kept, "/")
         if !seen.insert(std.text.lower(path)) { fail Invalid { message: "the zip holds $path twice" } }
+        let parent = ""
+        for i in 0..kept.len() - 1 {
+            parent = if parent.is_empty() { std.text.lower(kept[i]) } else { "$parent/${std.text.lower(kept[i])}" }
+            let _ = folders.insert(parent.clone())
+        }
         paths.push(path)
+    }
+    for path in paths {
+        if folders.contains(std.text.lower(path)) { fail Invalid { message: "the zip uses $path as a file and as a folder" } }
     }
     for i in 0..paths.len() {
         if paths[i].is_empty() { continue }
         let bytes = opened.bytes_at(i, options) catch { e => fail Invalid { message: "can't unpack ${paths[i]}: $e" } }
         let target = under(dest, [paths[i].clone()])
-        make_dir(std.path.parent(target) catch { _ => dest.clone() })?
+        make_dir(above(target))?
         std.sys.Fs.write(target, bytes) catch { e => fail outage(e) }
     }
 }

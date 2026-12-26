@@ -8,17 +8,18 @@ on:
       ref: { type: string, default: "", description: The commit to build; defaults to the tag }
       tag-prefix: { type: string, default: v }
       main: { type: string, default: "." }
-permissions:
-  contents: write
+permissions: {}
 concurrency:
   group: release-${{ inputs.tag }}
 jobs:
-  release:
+  # Dependencies run their own scripts here, so this job never holds a token that can publish.
+  build:
+    permissions: { contents: read }
     # Node modules with native code only build on Windows.
     runs-on: windows-2022
     steps:
       - uses: actions/checkout@v4
-        with: { ref: "${{ inputs.ref || inputs.tag }}" }
+        with: { ref: "${{ inputs.ref || inputs.tag }}", persist-credentials: false }
       - if: hashFiles('go.mod') != ''
         uses: actions/setup-go@v5
         with: { go-version-file: go.mod }
@@ -35,10 +36,18 @@ jobs:
           app: ${{ inputs.app }}
           version: ${{ steps.version.outputs.version }}
           main: ${{ inputs.main }}
+      - uses: actions/upload-artifact@v4
+        with: { name: "${{ inputs.app }}-zip", path: "out/*.zip", if-no-files-found: error }
+  publish:
+    needs: build
+    permissions: { contents: write }
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { name: "${{ inputs.app }}-zip" }
       # gh uploads to a draft and publishes last, so a poll never sees a release without its zip.
-      - shell: bash
-        env:
+      - env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
           TAG: ${{ inputs.tag }}
-          ZIP: ${{ steps.pack.outputs.zip }}
-        run: gh release create "$TAG" "$ZIP" --verify-tag --generate-notes
+        run: gh release create "$TAG" ./*.zip --verify-tag --generate-notes

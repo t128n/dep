@@ -53,7 +53,7 @@ try {
   Check 'version' (Get-Page version) 0.1.0
   Check 'runs as its own account' (Get-Page who) 'NT SERVICE\tagalong-demo'
   Check 'secret arrives intact' (Get-Page secret) 'postgres://p&w"<ü'
-  Check 'migration ran as another low-privilege account' (Get-Content C:\apps\demo\data\migrated.txt) '0.1.0 by NT SERVICE\tagalong-demo-release'
+  Check 'migration ran as another low-privilege account' (Get-Content C:\apps\demo\data\_app\migrated.txt) '0.1.0 by NT SERVICE\tagalong-demo-release'
   Check 'declared folder is writable' (Get-Page upload) '<nil>'
   Check 'the rest of the app is read-only' (Get-Page stray) 'true'
   Check 'nothing new' (Poll demo) 0
@@ -68,6 +68,16 @@ try {
   Publish 0.4.0 bad-migration
   Check 'failed migration is reported' (Poll demo) 1
   Check 'old version never stopped' (Get-Page version) 0.1.0
+
+  # What an app with a hole in it could try: turn its own folders into links the agent follows.
+  $acl = (Get-Acl C:\apps\demo\data).Access | Where-Object { $_.IdentityReference -like 'NT SERVICE*' -and $_.FileSystemRights -match 'Write|Modify|FullControl' }
+  Check 'the app can''t replace its volumes' @($acl).Count 0
+  Check 'other users can''t open the app folder' (((Get-Acl C:\apps\demo).Access.IdentityReference.Value | Sort-Object -Unique) -join ',') 'BUILTIN\Administrators,NT AUTHORITY\SYSTEM,NT SERVICE\tagalong-demo,NT SERVICE\tagalong-demo-release'
+  New-LocalUser squatter -Password (ConvertTo-SecureString 'Sq-9!attEr77' -AsPlainText -Force) | Out-Null
+  New-Item -ItemType Directory "$sim\squat" | Out-Null
+  $a = Get-Acl "$sim\squat"; $a.SetOwner([Security.Principal.NTAccount]'squatter'); Set-Acl "$sim\squat" $a
+  $env:TAGALONG_HOME = "$sim\squat"; & $tagalong init 2>$null; $code = $LASTEXITCODE; $env:TAGALONG_HOME = $null
+  Check 'a folder someone else owns is refused' $code 1
 
   foreach ($v in '0.5.0', '0.6.0', '0.7.0') {
     Publish $v
@@ -109,6 +119,13 @@ try {
     Start-Sleep 2
   }
   Check 'the Node app runs its own Node' ((Get-Page '' 18081) -like 'C:\apps\web\deployments\1\app\node.exe') 'True'
+  Get-Process tagalong | Stop-Process -Force
+  $deadline = (Get-Date).AddMinutes(3)
+  while (-not (Get-Process tagalong -ErrorAction SilentlyContinue)) {
+    if ((Get-Date) -gt $deadline) { throw 'the agent did not come back after a crash' }
+    Start-Sleep 2
+  }
+  Write-Host 'ok   the agent comes back after a crash'
   Check 'the mock saw no token problems' (Test-Path "$sim\problems.txt") 'False'
   & $tagalong status | Out-Host
   Write-Host 'all end-to-end checks passed'

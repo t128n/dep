@@ -14,7 +14,7 @@ Tagalong deploys tagged GitHub releases to this Windows server.
   tagalong pin <app> | unpin <app>       stop or resume automatic deploys
   tagalong logs <app>                    show the last 50 lines of the deploy log
   tagalong secret set <name>             encrypt a secret read from stdin
-  tagalong import <app> <volume> <dir>   copy existing data into an empty volume
+  tagalong import <app> <volume> <dir>   create a volume from existing data
   tagalong check <score.yaml>            validate a recipe
   tagalong version
 
@@ -60,16 +60,27 @@ pub fn backoff_seconds(failures: u64) -> u64 {
     std.num.min(minutes, 15) * 60
 }
 
-fn run(home: Home, every: u64) needs { Machine } fails { Outage } {
+fn unfinished(p: Place) -> bool needs { std.sys.Fs } {
+    try { !(load_state(p)?.in_progress is .None) } catch { Outage { .. } => false }
+}
+
+fn run(home: Home, every: u64) needs { Machine } {
     let held: Map<str, Backoff> = Map.new()
     print("tagalong $VERSION polling every $every seconds\n")
     while true {
-        for name in app_names(home)? {
+        let names = app_names(home) catch { Outage { message } => {
+            print("$message\n")
+            []
+        } }
+        for name in names {
             let b = held.lookup(name) ?? Backoff { name: name.clone(), failures: 0, until: 0 }
             if std.sys.Clock.now() < b.until { continue }
-            let good = poll(Place { name: name.clone(), home: home.clone() })
+            let p = Place { name: name.clone(), home: home.clone() }
+            let good = poll(p)
             let failures = if good { 0 } else { b.failures + 1 }
-            held.insert(name.clone(), Backoff { name: name.clone(), failures, until: std.sys.Clock.now() + backoff_seconds(failures) * SECOND })
+            // An app that's down mid-switch can't wait for the backoff.
+            let wait = if !good && unfinished(p) { 10 } else { backoff_seconds(failures) }
+            held.insert(name.clone(), Backoff { name: name.clone(), failures, until: std.sys.Clock.now() + wait * SECOND })
         }
         pause(every.to_i64())
     }
@@ -109,9 +120,10 @@ fn tail(text: str, count: u64) -> str {
 }
 
 fn init(home: Home) needs { Machine } fails { Outage } {
+    Platform.secure_folder(home.root, [])?
     for d in ["apps", "bin", "logs", "secrets", "state"] { make_dir(under(home.root, [d.clone()]))? }
-    make_dir(home.apps)?
-    Platform.protect_folder(home.root, [], [])?
+    // Each app's folder gets its own rules; an existing parent may hold other things.
+    if !exists(home.apps)? { Platform.secure_folder(home.apps, [])? }
 }
 
 fn locked<E>(p: Place, work: || -> Outcome fails E) -> Outcome needs { std.sys.Fs } fails { Outage, E } {
@@ -131,7 +143,7 @@ fn command(home: Home, args: Vec<str>) -> u8 needs { Machine } fails { Outage } 
     if verb == "run" {
         let every = std.num.parse_u64(first ?? "60") catch { _ => 0 }
         if every < 10 { fail Outage { message: "the interval must be a number of at least 10 seconds" } }
-        run(home, every)?
+        run(home, every)
         return 0
     }
     if (verb == "poll" || verb == "status") && first is .None {

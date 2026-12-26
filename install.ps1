@@ -35,9 +35,11 @@ if (($path -split ';') -notcontains $bin) { [Environment]::SetEnvironmentVariabl
 
 if (-not $NoTask) {
   $action = New-ScheduledTaskAction -Execute "$bin\tagalong.exe" -Argument "run $PollSeconds"
-  $settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1) -MultipleInstances IgnoreNew
+  # The repeating trigger brings the agent back after a crash; IgnoreNew keeps it to one.
+  $triggers = (New-ScheduledTaskTrigger -AtStartup), (New-ScheduledTaskTrigger -Once -At (Get-Date) -RepetitionInterval (New-TimeSpan -Minutes 1))
+  $settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew
   $principal = New-ScheduledTaskPrincipal -UserId 'NT AUTHORITY\SYSTEM' -LogonType ServiceAccount -RunLevel Highest
-  Register-ScheduledTask -TaskName Tagalong -Action $action -Trigger (New-ScheduledTaskTrigger -AtStartup) -Settings $settings -Principal $principal -Force | Out-Null
+  Register-ScheduledTask -TaskName Tagalong -Action $action -Trigger $triggers -Settings $settings -Principal $principal -Force | Out-Null
   Start-ScheduledTask -TaskName Tagalong
 }
 Write-Host "Tagalong is installed in $root. Add an app with $root\apps\<name>.toml"

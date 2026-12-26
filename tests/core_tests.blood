@@ -89,7 +89,7 @@ test "GitHub's answer is read, and assets still uploading are left out" {
 }
 
 test "state survives a round trip through JSON" {
-    let state = State { in_progress: .Some(Operation { id: 8, version: "0.2.0", previous: .Some(Active { id: 7, version: "0.1.0" }), stage: .ApplicationStop, creates: true }), ..running("0.1.0") }
+    let state = State { in_progress: .Some(Operation { id: 8, version: "0.2.0", previous: .Some(Active { id: 7, version: "0.1.0" }), stage: .ApplicationStop, creates: true, pin: .None }), ..running("0.1.0") }
     let back = std.json.decode<State>(std.json.encode(state))?
     let op = back.in_progress ?? fail NotFound {}
     assert op.stage == .ApplicationStop && op.id == 8 && op.creates

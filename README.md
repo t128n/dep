@@ -4,6 +4,8 @@ Tagalong deploys tagged GitHub releases to a Windows server. It polls GitHub, so
 
 It's written in [Blood](https://blood-lang.org), which is early pre-alpha. Network traffic goes through Windows' own `curl.exe`, never through Blood's TLS. Try it on a server you can afford to break.
 
+> **Not yet proven on Windows Server 2022.** The end-to-end test in `e2e/run.ps1` covers services, accounts, folder permissions, junctions, DPAPI and the scheduled task, and it hasn't run yet. Don't deploy real apps until the `windows` CI job is green.
+
 ## Install
 
 You need Windows Server 2022 and an administrator PowerShell.
@@ -46,6 +48,7 @@ The next poll deploys the newest stable release. Edits to this file take effect 
 | `keep` | `3` | Deployments to keep for rollback |
 | `health_timeout` | `60` | Seconds an app has to become healthy |
 | `release_timeout` | `600` | Seconds the release command may take |
+| `automatic` | `true` | Whether polls deploy; `tagalong deploy` works either way |
 | `allow_missing_digest` | `false` | Accept an asset that GitHub has no SHA-256 for |
 
 ## The recipe
@@ -73,10 +76,21 @@ resources:
   uploads: { type: volume }
 ```
 
-- **Volumes** are folders that outlive a deployment. Everything else in the app folder is read-only. Apps can also write to the folder in `DATA_DIR`.
+- **Volumes** are folders that outlive a deployment. Everything else in the app folder is read-only. Apps can also write to the folder in `DATA_DIR`. If the first release ships files in a volume's folder, they become its first content.
 - **The release command** runs before the old version stops, under its own low-privilege account. It can run more than once, so make it safe to repeat. Rollback restores code, not data, so migrations must work with the previous version too.
 - **Without a `readinessProbe`**, an app counts as healthy once its service has run for 5 seconds.
 - Tagalong refuses Score features it can't honour, such as CPU limits and `livenessProbe`. Check a file with `tagalong check score.yaml`.
+
+## Move an existing app
+
+Tagalong creates every volume itself, so it won't adopt a folder that's already there. Copy the data in before the first deployment:
+
+1. Add the app's `.toml` with `automatic = false`.
+2. Stop the old app.
+3. Run `tagalong import billing uploads D:\old\uploads`. It copies and compares every file, and leaves the original alone.
+4. Run `tagalong deploy billing`, check the app, and remove `automatic = false`.
+
+A custom `path` must sit in a folder that ordinary users can't write to.
 
 ## Publish releases
 
@@ -95,7 +109,7 @@ tagalong unpin billing           # resume automatic deploys
 tagalong logs billing            # deploy log; app output is in C:\apps\billing\logs
 ```
 
-A version that fails is recorded and skipped until its asset changes or you deploy it by name.
+`C:\apps\billing\current` points at the live deployment. A version that fails is recorded and skipped until its asset changes or you deploy it by name.
 
 ## Security
 

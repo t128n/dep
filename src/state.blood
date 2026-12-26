@@ -30,6 +30,8 @@ pub struct Operation {
     stage: Stage
     /// A deploy owns its folder and may delete it; a rollback only borrows an old one.
     creates: bool
+    /// The pin to set once this is live, in the same write.
+    pin: Option<str>
 }
 
 @derive(std.Json)
@@ -40,13 +42,17 @@ pub struct State {
     schema: u64
     next_id: u64
     active: Option<Active>
+    /// Every deployment on disk that has been live, oldest first.
+    history: Vec<Active>
+    /// Folders this agent created for apps to write to. It never writes to one again.
+    volumes: Vec<str>
     pinned: Option<str>
     in_progress: Option<Operation>
     rejected: Vec<Rejected>
 }
 
 pub fn State.empty() -> State {
-    State { schema: 1, next_id: 1, active: .None, pinned: .None, in_progress: .None, rejected: [] }
+    State { schema: 1, next_id: 1, active: .None, history: [], volumes: [], pinned: .None, in_progress: .None, rejected: [] }
 }
 
 /// `deployment.json`: what a deployment folder holds.
