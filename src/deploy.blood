@@ -18,21 +18,21 @@ fn reveal_any(a: App, value: Option<str>) -> Option<str> needs { std.sys.Fs, Win
 }
 
 pub fn load_config(a: App) -> Config needs { std.sys.Fs } fails { Fault } {
-    let text = read_file(a.config)?
-    parse_config(text) catch { Fault { message, .. } => fail trouble("${a.config}: $message") }
+    let text = read_file(a.config())?
+    parse_config(text) catch { Fault { message, .. } => fail trouble("${a.config()}: $message") }
 }
 
 /// Loads the state and first finishes what an interrupted run left behind.
 pub fn open(a: App) -> State needs { Machine } fails { Fault } {
-    let state = if exists(a.state)? { load<State>(a.state)? } else { State {} }
-    if state.schema != 2 { fail trouble("${a.state} was written by another version of Tagalong") }
+    let state = if exists(a.state(".json"))? { load<State>(a.state(".json"))? } else { State {} }
+    if state.schema != 2 { fail trouble("${a.state(".json")} was written by another version of Tagalong") }
     recover(a, mut state)?
     state
 }
 
 fn volume_path(a: App, config: Config, resource: str) -> str {
     let settings = config.resources.lookup(resource) ?? Map.new()
-    settings.lookup("path") ?? under(a.data, resource)
+    settings.lookup("path") ?? under(a.data(), resource)
 }
 
 /// Creates a folder for the app to write to, filled from `seed`. It's built under another name that
@@ -45,16 +45,16 @@ fn ensure_volume(a: App, path: str, seed: Option<str>, mut state: State) -> bool
         if known { return false }
         fail trouble("$path exists, but Tagalong didn't create it; move it away and use `tagalong import`")
     }
-    if known && !exists(building)? { fail trouble("volume $path is missing; put it back, or remove it from ${a.state} to start empty") }
+    if known && !exists(building)? { fail trouble("volume $path is missing; put it back, or remove it from ${a.state(".json")} to start empty") }
     remove_dir(building)?
     if !exists(above(path))? { act(Task { op: "secure", path: above(path) })? }
     act(Task { op: "secure", path: building.clone() })?
     if !known {
         state.volumes.push(path.clone())
-        save(a.state, state)?
+        save(a.state(".json"), state)?
     }
     if seed is .Some(from) { copy_tree(from, building) catch { std.sys.IoError { path: at, kind } => fail io(std.sys.IoError { path: at, kind }), _ => ? } }
-    act(Task { op: "grant", path: building.clone(), group: a.group.clone() })?
+    act(Task { op: "grant", path: building.clone(), group: a.group() })?
     std.sys.Fs.rename(building, path) catch { e => fail io(e) }
     true
 }
@@ -95,7 +95,7 @@ fn find_program(folder: str, program: str) -> str needs { std.sys.Fs } fails { F
 /// is pointed at a deployment only while it's stopped.
 fn control(a: App, op: str, service: Service) -> str needs { std.sys.Fs, Windows } fails { Fault } {
     let password = if op == "apply" { reveal_any(a, service.password)? } else { Option<str>.None }
-    let task = Task { op: op.clone(), path: under(a.folder, "service"), target: under(a.root, "bin"), group: a.group.clone(), service: .Some(Service { password, ..service.clone() }) }
+    let task = Task { op: op.clone(), path: under(a.folder, "service"), target: under(a.root, "bin"), group: a.group(), service: .Some(Service { password, ..service.clone() }) }
     Windows.run(task)?
 }
 
@@ -114,7 +114,7 @@ fn enter(a: App, mut state: State, stage: Stage) -> Operation needs { std.sys.Fs
     let op = state.in_progress.clone() ?? fail trouble("no operation in progress")
     op.stage = stage
     state.in_progress = .Some(op.clone())
-    save(a.state, state)?
+    save(a.state(".json"), state)?
     say(a, "[${op.target.id}] ${std.json.encode(stage).replace("\"", "")} ${op.target.version}")
     op
 }
@@ -124,12 +124,12 @@ fn prepare(a: App, config: Config, c: Candidate, mut state: State) needs { Machi
     let id = enter(a, mut state, .DownloadBundle)?.target.id
     let folder = a.deployment(id)
     // The rules come first, so nothing is ever written where others can reach it.
-    act(Task { op: "secure", path: a.folder.clone(), group: a.group.clone() })?
+    act(Task { op: "secure", path: a.folder.clone(), group: a.group() })?
     remove_dir(folder)?
     make_dir(above(folder))?
-    make_dir(a.data)?
-    let scratch = under(a.data, "_app")
-    let _ = ensure_volume(a, a.logs, .None, mut state)?
+    make_dir(a.data())?
+    let scratch = under(a.data(), "_app")
+    let _ = ensure_volume(a, a.logs(), .None, mut state)?
     let _ = ensure_volume(a, scratch, .None, mut state)?
     let token = reveal_any(a, config.token)?
     let commit = commit_of(config, token, c.tag)?
@@ -165,7 +165,7 @@ fn prepare(a: App, config: Config, c: Candidate, mut state: State) needs { Machi
     let service = service_for(a, config, folder, recipe.command, values, env)?
     save(a.record(id), Deployment {
         id, version: c.version.clone(), tag: c.tag.clone(), commit, asset: c.asset.name.clone(), digest: c.asset.digest.clone(), sha256
-        score_sha256: text_sha256(score), config_sha256: text_sha256(read_file(a.config)?), created: std.time.format_rfc3339(std.sys.Clock.wall())
+        score_sha256: text_sha256(score), config_sha256: text_sha256(read_file(a.config())?), created: std.time.format_rfc3339(std.sys.Clock.wall())
         links: recipe.volumes.keys(), health: recipe.health.clone(), service: service.clone()
     })?
     mount(a, config, recipe, folder, mut state)?
@@ -186,10 +186,10 @@ fn prepare(a: App, config: Config, c: Candidate, mut state: State) needs { Machi
         let _ = control(a, "stop", once)?
         fail reject("the release command took longer than ${config.release_timeout} seconds")
     }
-    if result != "done" { fail reject("the release command failed; see ${a.logs}") }
+    if result != "done" { fail reject("the release command failed; see ${a.logs()}") }
 }
 
-fn App.release_service(a: App) -> str { "${a.group}-release" }
+fn App.release_service(a: App) -> str { "${a.group()}-release" }
 
 fn service_for(a: App, config: Config, folder: str, command: Vec<str>, values: Map<str, str>, env: Map<str, str>) -> Service needs { std.sys.Fs } fails { Fault } {
     let s = config.service.clone()
@@ -198,8 +198,8 @@ fn service_for(a: App, config: Config, folder: str, command: Vec<str>, values: M
     let args: Vec<str> = []
     for i in 1..command.len() { args.push(quote_arg(fill(command[i], values)?)) }
     Service {
-        name: s.name ?? a.group.clone(), manager: s.manager, program, arguments: std.text.join(args, " "), folder: folder.clone()
-        logs: a.logs.clone(), env: env.clone(), account: s.account, password: s.password, automatic: true
+        name: s.name ?? a.group(), manager: s.manager, program, arguments: std.text.join(args, " "), folder: folder.clone()
+        logs: a.logs(), env: env.clone(), account: s.account, password: s.password, automatic: true
     }
 }
 
@@ -251,7 +251,7 @@ fn discard(a: App, id: u64) needs { Machine } {
 /// can't restart the app every poll.
 fn abandon(a: App, mut state: State, op: Operation) needs { Machine } fails { Fault } {
     state.in_progress = .None
-    save(a.state, state)?
+    save(a.state(".json"), state)?
     if op.creates { discard(a, op.target.id) }
 }
 
@@ -300,7 +300,7 @@ fn go_live(a: App, config: Config, mut state: State) -> Outcome needs { Machine 
     if op.creates { state.history.push(op.target.clone()) }
     state.pinned = op.pin.clone()
     state.in_progress = .None
-    save(a.state, state)?
+    save(a.state(".json"), state)?
     say(a, "[${op.target.id}] ${op.target.version} is live")
     .Live { version: op.target.version }
 }
@@ -332,7 +332,7 @@ fn deploy(a: App, config: Config, c: Candidate, pin: Option<str>, mut state: Sta
 fn prune(a: App, keep: u64, mut state: State) needs { Machine } fails { Fault } {
     let count = state.history.len()
     if count > keep { state.history = state.history.slice(count - keep, count) }
-    save(a.state, state)?
+    save(a.state(".json"), state)?
     for e in list(above(a.deployment(0)))? {
         let id = std.num.parse_u64(e.name) catch { _ => continue }
         if !(state.history.any { h => h.id == id }) { discard(a, id) }
@@ -379,7 +379,7 @@ pub fn set_pin(a: App, pinned: bool) -> Outcome needs { Machine } fails { Fault 
     let state = open(a)?
     let active = state.active.clone() ?? fail trouble("nothing is deployed yet")
     state.pinned = if pinned { .Some(active.version) } else { .None }
-    save(a.state, state)?
+    save(a.state(".json"), state)?
     .Idle
 }
 
@@ -390,8 +390,8 @@ pub fn import_volume(a: App, resource: str, from: str) -> Outcome needs { Machin
     if !valid_name(resource) { fail trouble("`$resource` isn't a valid resource name") }
     if exists(storage)? { fail trouble("$storage already exists; Tagalong won't overwrite it") }
     if !exists(from)? { fail trouble("$from doesn't exist") }
-    act(Task { op: "secure", path: a.folder.clone(), group: a.group.clone() })?
-    make_dir(a.data)?
+    act(Task { op: "secure", path: a.folder.clone(), group: a.group() })?
+    make_dir(a.data())?
     let _ = ensure_volume(a, storage, .Some(from.clone()), mut state)?
     say(a, "imported $from into volume `$resource`")
     .Idle

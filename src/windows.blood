@@ -17,11 +17,12 @@ pub service Windows { fn run(task: Task) -> str fails { Fault }; }
 
 pub fn act(task: Task) needs { Windows } fails { Fault } { let _ = Windows.run(task)? }
 
-/// The input arrives as JSON on stdin, so no value is ever parsed as PowerShell.
+/// The input arrives as JSON on stdin, so no value is ever parsed as PowerShell. It's in base64,
+/// which survives the console's code page.
 const SCRIPT: str = r##"
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
-$in = [Console]::In.ReadToEnd() | ConvertFrom-Json
+$in = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String([Console]::In.ReadToEnd())) | ConvertFrom-Json
 $s = $in.service
 $key = "HKLM:\SYSTEM\CurrentControlSet\Services\$($s.name)"
 $admins = [Security.Principal.SecurityIdentifier]'S-1-5-32-544'
@@ -173,7 +174,6 @@ try {
       Add-Type -AssemblyName System.Security
       [Convert]::ToBase64String([Security.Cryptography.ProtectedData]::Protect([Text.Encoding]::UTF8.GetBytes($in.text), $null, 'LocalMachine'))
     }
-    # Prints base64, which survives the console's code page.
     'decrypt' {
       Add-Type -AssemblyName System.Security
       [Convert]::ToBase64String([Security.Cryptography.ProtectedData]::Unprotect([Convert]::FromBase64String($in.text), $null, 'LocalMachine'))
@@ -202,18 +202,6 @@ try {
 }
 "##
 
-/// Escapes non-ASCII characters, because Windows PowerShell reads stdin in the console's code page.
-fn ascii_json(json: str) -> str {
-    let out = ""
-    for c in json.chars() {
-        let units: Vec<u32> = if c < 65536 { [c] } else { [55296 + (c - 65536) / 1024, 56320 + (c - 65536) % 1024] }
-        for u in units {
-            if u < 128 { out.push_byte(u.to_u8()) } else { out.push("\\u${std.enc.hex_str([(u / 256).to_u8(), (u % 256).to_u8()])}") }
-        }
-    }
-    out
-}
-
 pub layer PowerShell: Windows needs { std.sys.Process, std.sys.Env } {
     fn run(task: Task) -> str fails { Fault } {
         // `-EncodedCommand` takes UTF-16LE in base64, and the script is ASCII.
@@ -221,7 +209,7 @@ pub layer PowerShell: Windows needs { std.sys.Process, std.sys.Env } {
         for i in 0..SCRIPT.len() { wide.push_u16_le(SCRIPT.byte(i).to_u16()) }
         let args: Vec<str> = ["-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand", std.enc.base64_str(wide, .Standard)]
         let what = if task.service is .Some(s) { s.name } else { task.path }
-        let out = exec(system("WindowsPowerShell/v1.0/powershell.exe"), args, ascii_json(std.json.encode(task)), 180) catch { Fault { message, .. } => fail trouble("${task.op} $what: $message") }
+        let out = exec(system("WindowsPowerShell/v1.0/powershell.exe"), args, std.enc.base64_str(std.json.encode(task), .Standard), 180) catch { Fault { message, .. } => fail trouble("${task.op} $what: $message") }
         out.trim()
     }
 }

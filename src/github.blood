@@ -38,19 +38,14 @@ fn curl(args: Vec<str>, input: str, timeout_s: u64) -> str needs { std.sys.Proce
     exec(if std.sys.host_is_windows() { system("curl.exe") } else { "/usr/bin/curl" }, all, input, timeout_s + 30)?
 }
 
-/// A request in curl's config format, for its stdin.
-fn request(url: str, headers: Vec<str>, token: Option<str>) -> str fails { Fault } {
-    if !url.starts_with("https://") { fail trouble("refusing a URL that isn't https") }
-    let lines: Vec<str> = ["url = $url", "user-agent = tagalong", "proto = =https", "proto-redir = =https", "connect-timeout = 20"]
-    for h in headers { lines.push("header = $h") }
-    if token is .Some(t) { lines.push("header = Authorization: Bearer $t") }
-    let out = ""
-    for l in lines {
-        if has_any(l, "") { fail trouble("a URL or token holds a control character") }
-        let cut = l.split_once(" = ") catch { _ => continue }
-        out.push("${cut.before} = \"${cut.after.replace("\\", "\\\\").replace("\"", "\\\"")}\"\n")
-    }
-    out
+/// Asks for a URL. The headers go through stdin, because they hold the token.
+fn https(url: str, headers: Vec<str>, token: Option<str>, more: Vec<str>, timeout_s: u64) -> str needs { std.sys.Process, std.sys.Env } fails { Fault } {
+    let input = "${std.text.join(headers, "\n")}\n"
+    if token is .Some(t) { input.push("Authorization: Bearer $t\n") }
+    if !url.starts_with("https://") || has_any(url, "") || has_any(token ?? "", "") { fail trouble("refusing a URL that isn't https, or a token with control characters") }
+    let args: Vec<str> = ["--proto", "=https", "--proto-redir", "=https", "--connect-timeout", "20", "--globoff", "--user-agent", "tagalong", "--header", "@-", "--url", url.clone()]
+    for m in more { args.push(m.clone()) }
+    curl(args, input, timeout_s)?
 }
 
 /// Splits `curl --include` output into its headers and body.
@@ -70,12 +65,12 @@ fn parse_reply(raw: str, now: u64) -> Reply fails { Fault } {
 
 pub layer Curl: Fetch needs { std.sys.Process, std.sys.Env, std.sys.Clock } {
     fn get(url: str, accept: str, token: Option<str>, etag: str) -> Reply fails { Fault } {
-        let headers: Vec<str> = ["Accept: $accept", "X-GitHub-Api-Version: 2022-11-28", "If-None-Match: $etag"]
-        let raw = curl(["--config", "-", "--include", "--suppress-connect-headers"], request(url, headers, token)?, 60)?
+        // curl leaves out a header without a value.
+        let raw = https(url, ["Accept: $accept", "X-GitHub-Api-Version: 2022-11-28", "If-None-Match: $etag"], token, ["--include", "--suppress-connect-headers"], 60)?
         parse_reply(raw, (std.sys.Clock.wall().ns / 1_000_000_000).to_u64())?
     }
     fn download(url: str, token: Option<str>, dest: str) fails { Fault } {
-        let _ = curl(["--config", "-", "--location", "--max-redirs", "5", "--fail", "--output", dest.clone()], request(url, ["Accept: application/octet-stream"], token)?, 1800)?
+        let _ = https(url, ["Accept: application/octet-stream"], token, ["--location", "--max-redirs", "5", "--fail", "--output", dest.clone()], 1800)?
     }
     fn probe(health: Health) -> u64 {
         let sink = if std.sys.host_is_windows() { "NUL" } else { "/dev/null" }
@@ -104,12 +99,12 @@ fn ask(config: Config, path: str, accept: str, token: Option<str>, etag: str) ->
 pub fn releases(a: App, config: Config, token: Option<str>) -> Vec<Release> needs { std.sys.Fs, Fetch } fails { Fault } {
     let source = "${config.host}/${config.repo}"
     let none = Cache { source, etag: "", releases: [] }
-    let saved = load<Cache>(a.cache) catch { _ => none.clone() }
+    let saved = load<Cache>(a.state(".releases.json")) catch { _ => none.clone() }
     let cache = if saved.source == none.source { saved } else { none }
     let reply = ask(config, "releases?per_page=100", "application/vnd.github+json", token, cache.etag)?
     if reply.status == 304 { return cache.releases }
     let list = std.json.decode<Vec<Release>>(reply.body) catch { std.json.Bad { .. } => fail trouble("GitHub sent an unexpected release list") }
-    save(a.cache, Cache { source: cache.source, etag: reply.etag, releases: list.clone() })?
+    save(a.state(".releases.json"), Cache { source: cache.source, etag: reply.etag, releases: list.clone() })?
     list
 }
 

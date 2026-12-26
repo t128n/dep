@@ -34,7 +34,7 @@ fn print(text: str) needs { std.sys.Stdio } { let _ = try std.sys.Stdio.write_ou
 
 /// Does something to an app while no other tagalong process can.
 fn locked<E>(a: App, work: || -> Outcome fails E) -> Outcome needs { std.sys.Fs } fails { Fault, E } {
-    std.sys.Fs.with_lock(a.lock, .ExclusiveNonBlocking) { work()? } catch {
+    std.sys.Fs.with_lock(a.state(".lock"), .ExclusiveNonBlocking) { work()? } catch {
         std.sys.IoError { path, kind } => fail io(std.sys.IoError { path, kind })
         _ => ?
     }
@@ -67,10 +67,10 @@ fn run(root: str, folder: str, every: u64) needs { Machine } {
         for name in names {
             let b = held.lookup(name) ?? Backoff { failures: 0, until: 0 }
             if std.sys.Clock.now() < b.until { continue }
-            let a = App.at(root, folder, name)
+            let a = App { name: name.clone(), root: root.clone(), folder: under(folder, name) }
             let failures = if exit_code(a, try locked<Fault>(a) { tick(a)? }) == 0 { 0 } else { b.failures + 1 }
             // An app that's down mid-switch can't wait for the backoff.
-            let down = failures > 0 && (try { !(load<State>(a.state)?.in_progress is .None) } catch { _ => false })
+            let down = failures > 0 && (try { !(load<State>(a.state(".json"))?.in_progress is .None) } catch { _ => false })
             let wait = if down { 10 } else { backoff_seconds(failures) }
             held.insert(name.clone(), Backoff { failures, until: std.sys.Clock.now() + wait * SECOND })
         }
@@ -79,7 +79,7 @@ fn run(root: str, folder: str, every: u64) needs { Machine } {
 }
 
 fn describe(a: App) -> str needs { std.sys.Fs } fails { Fault } {
-    let s = if exists(a.state)? { load<State>(a.state)? } else { State {} }
+    let s = if exists(a.state(".json"))? { load<State>(a.state(".json"))? } else { State {} }
     let out = "${a.name}: nothing live"
     if s.active is .Some(l) { out = "${a.name}: ${l.version} in ${a.deployment(l.id)}, service ${service_of(a, l.id)?.name}" }
     if s.pinned is .Some(v) { out.push(", pinned to $v") }
@@ -131,11 +131,11 @@ fn command(args: Vec<str>) -> u8 needs { Machine, std.sys.Env } fails { Fault } 
         save_file(under(root, "secrets/$name"), encrypt(value)?)?
         return 0
     }
-    let a = App.at(root, apps(), target)
-    if !valid_name(target) || !exists(a.config)? { fail trouble("there's no app `$target`; add ${a.config}") }
+    let a = App { name: target.clone(), root, folder: under(apps(), target) }
+    if !valid_name(target) || !exists(a.config())? { fail trouble("there's no app `$target`; add ${a.config()}") }
     if verb == "status" { print(describe(a)?); return 0 }
     if verb == "logs" {
-        let lines = read_file(a.log)?.lines()
+        let lines = read_file(a.log())?.lines()
         print("${std.text.join(lines.slice(lines.len() - std.num.min(lines.len(), 50), lines.len()), "\n")}\n")
         return 0
     }

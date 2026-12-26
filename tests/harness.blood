@@ -137,7 +137,7 @@ fn step(root: str, a: App, line: str) -> (str, str) needs { Machine } fails { Fa
     match w[0] {
         "publish" => publish("$root/sim", w)?,
         "withdraw" => { let all = load<Vec<Release>>("$root/sim/releases.json")?; save("$root/sim/releases.json", all.filter { r => r.tag_name != "v$arg" })? }
-        "config" => put(a.config, "$CONFIG\n${std.text.join(w.slice(1, w.len()), " ").replace("; ", "\n")}\n")?,
+        "config" => put(a.config(), "$CONFIG\n${std.text.join(w.slice(1, w.len()), " ").replace("; ", "\n")}\n")?,
         "write" => put(path, w[2])?,
         "remove" => std.sys.Fs.remove_tree(path) catch { e => fail io(e) },
         "fail" => put("$root/sim/fail-on", std.text.join(w.slice(1, 4), " "))?,
@@ -163,9 +163,9 @@ fn play(script: str) -> bool needs { std.sys.Host } {
         defer std.r#test.TempDir.close(move t)?
         let root = t.path().clone()
         provide { FakeGitHub("$root/sim"), FakeWindows("$root/sim"), BadDisk("$root/sim") } {
-            let a = App.at("$root/home", "$root/apps", "billing")
+            let a = App { name: "billing", root: "$root/home", folder: "$root/apps/billing" }
             for d in ["home/logs", "home/state", "sim"] { make_dir("$root/$d")? }
-            put(a.config, CONFIG)?
+            put(a.config(), CONFIG)?
             put("$root/home/secrets/billing-db", "sealed:postgres://p&w")?
             for line in script.lines() {
                 if line.trim().is_empty() { continue }

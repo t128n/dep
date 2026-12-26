@@ -1,39 +1,23 @@
 namespace tagalong
 
-/// Everything one app has on this server.
-pub struct App {
-    name: str
-    root: str
-    config: str
-    state: str
-    cache: str
-    lock: str
-    log: str
-    /// `C:\apps\<name>`; what's below is inside it.
-    folder: str
-    logs: str
-    /// Holds the volumes. Only the folders inside it are writable, so an app can't replace one with
-    /// a link that the agent would follow.
-    data: str
-    /// The local group that the app's accounts belong to and its folders admit.
-    group: str
-}
-
 pub fn home() -> str needs { std.sys.Env } { std.sys.Env.var("TAGALONG_HOME") ?? "C:\\ProgramData\\tagalong" }
 pub fn apps() -> str needs { std.sys.Env } { std.sys.Env.var("TAGALONG_APPS") ?? "C:\\apps" }
 
-pub fn App.at(root: str, apps: str, name: str) -> App {
-    let folder = under(apps, name)
-    App {
-        name: name.clone(), root: root.clone()
-        config: under(root, "apps/$name.toml"), log: under(root, "logs/$name.log")
-        state: under(root, "state/$name.json"), cache: under(root, "state/$name.releases.json"), lock: under(root, "state/$name.lock")
-        logs: under(folder, "logs"), data: under(folder, "data"), group: "tagalong-$name", folder
-    }
-}
+/// One app: its name, Tagalong's own folder and `C:\apps\<name>`.
+pub struct App { name: str, root: str, folder: str }
 
+pub fn App.config(a: App) -> str { under(a.root, "apps/${a.name}.toml") }
+pub fn App.log(a: App) -> str { under(a.root, "logs/${a.name}.log") }
+/// `.json` is the state, `.<id>.json` the record of a deployment.
+pub fn App.state(a: App, suffix: str) -> str { under(a.root, "state/${a.name}$suffix") }
+pub fn App.record(a: App, id: u64) -> str { a.state(".$id.json") }
 pub fn App.deployment(a: App, id: u64) -> str { under(a.folder, "deployments/$id") }
-pub fn App.record(a: App, id: u64) -> str { under(a.root, "state/${a.name}.$id.json") }
+pub fn App.logs(a: App) -> str { under(a.folder, "logs") }
+/// Holds the volumes. Only the folders inside it are writable, so an app can't replace one with a
+/// link that the agent would follow.
+pub fn App.data(a: App) -> str { under(a.folder, "data") }
+/// The local group that the app's accounts belong to and its folders admit.
+pub fn App.group(a: App) -> str { "tagalong-${a.name}" }
 
 /// Joins with this system's separator, which services and folder links insist on.
 pub fn under(base: str, path: str) -> str {
@@ -85,7 +69,7 @@ pub fn say(a: App, message: str) needs { std.sys.Fs, std.sys.Stdio, std.sys.Cloc
     let line = "${std.time.format_rfc3339(std.sys.Clock.wall())} ${a.name}: ${message.replace("\r", "").replace("\n", " | ")}\n"
     let _ = try std.sys.Stdio.write_out(line)
     let _ = try {
-        let fd: std.os.Fd = std.sys.Fs.open(a.log, .Append)?
+        let fd: std.os.Fd = std.sys.Fs.open(a.log(), .Append)?
         defer std.sys.Fs.close_quiet(move fd)
         std.sys.Fs.write_all(fd, line)?
     }
