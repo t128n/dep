@@ -1,0 +1,19 @@
+name: Pack for Tagalong
+description: Builds a Go, npm or mise repository and zips it with its score.yaml.
+inputs:
+  app: { description: The app's name, required: true }
+  version: { description: The version without a prefix, required: true }
+  main: { description: The Go main package, default: "." }
+outputs:
+  zip: { description: The path of the zip, value: "${{ steps.pack.outputs.zip }}" }
+runs:
+  using: composite
+  steps:
+    - id: pack
+      shell: bash
+      env:
+        APP: ${{ inputs.app }}
+        VERSION: ${{ inputs.version }}
+        PACK_MAIN: ${{ inputs.main }}
+        SCRIPT: ${{ github.action_path }}/pack.mjs
+      run: node "$SCRIPT" "$APP" "$VERSION" out

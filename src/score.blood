@@ -1,0 +1,254 @@
+namespace tagalong
+
+pub struct Volume {
+    /// The folder inside the app, such as `storage/db`.
+    target: str
+    resource: str
+}
+
+@derive(std.Eq, std.Show)
+pub struct Health { path: str, port: u64 }
+
+/// What `score.yaml` asks for, with placeholders still in place.
+pub struct Recipe {
+    name: str
+    command: Vec<str>
+    env: Vec<Setting>
+    health: Option<Health>
+    volumes: Vec<Volume>
+    /// The words of the `tagalong/release-command` annotation; empty when there's none.
+    release_command: Vec<str>
+    declared: Vec<str>
+}
+
+/// YAML as a JSON value, so the recipe has one set of accessors. Text stays text: a quoted
+/// `"8080"` never turns into a number.
+fn yaml_value(doc: yaml.Doc, id: yaml.NodeId) -> std.json.Value fails { Invalid } {
+    let node = doc.resolve(id) ?? fail Invalid { message: "score.yaml has a broken alias" }
+    match doc.kind(node) {
+        .Map => {
+            let keys: Vec<str> = []
+            let values: Vec<std.json.Value> = []
+            let at = doc.first_child(node)
+            while at is .Some(key) {
+                let value = doc.next_child(node, key) ?? fail Invalid { message: "score.yaml has a key without a value" }
+                keys.push(doc.as_str(key) ?? fail Invalid { message: "score.yaml keys must be text" })
+                values.push(yaml_value(doc, value)?)
+                at = doc.next_child(node, value)
+            }
+            std.json.Value.Object { keys: keys.items, values: values.items }
+        }
+        .Seq => {
+            let items: Vec<std.json.Value> = []
+            let at = doc.first_child(node)
+            while at is .Some(item) {
+                items.push(yaml_value(doc, item)?)
+                at = doc.next_child(node, item)
+            }
+            std.json.Value.List { items: items.items }
+        }
+        _ => {
+            if doc.scalar_style(node) is .Plain {
+                if doc.is_null(node) { return std.json.Value.Null }
+                if doc.as_bool(node) is .Some(b) { return std.json.Value.Bool { value: b } }
+                if doc.as_u64(node) is .Some(n) { return std.json.Value.from_u64(n) }
+            }
+            std.json.Value.Str { value: doc.as_str(node) ?? "" }
+        }
+    }
+}
+
+fn members(v: std.json.Value, place: str) -> Vec<str> fails { Invalid } {
+    let .Object { keys, .. } = v else { fail Invalid { message: "$place must be a mapping" } }
+    let out: Vec<str> = []
+    for i in 0..keys.len() { out.push(keys[i].clone()) }
+    out
+}
+
+fn allow(v: std.json.Value, place: str, known: Vec<str>) fails { Invalid } {
+    for k in members(v, place)? {
+        if !known.contains(k) { fail Invalid { message: "$place.$k isn't supported by Tagalong" } }
+    }
+}
+
+fn need(v: std.json.Value, key: str, place: str) -> std.json.Value fails { Invalid } {
+    v.get(key) catch { NotFound => fail Invalid { message: "$place needs `$key`" } }
+}
+
+fn need_text(v: std.json.Value, key: str, place: str) -> str fails { Invalid } {
+    need(v, key, place)?.as_str() ?? fail Invalid { message: "$place.$key must be text" }
+}
+
+fn texts(v: std.json.Value, key: str, place: str) -> Vec<str> fails { Invalid } {
+    let out: Vec<str> = []
+    let .Some(list) = v.get_view(key) else { return out }
+    if !list.is_array() { fail Invalid { message: "$place.$key must be a list" } }
+    for i in 0..list.len() {
+        let item = list.at_view(i) ?? break
+        out.push(item.as_str() ?? fail Invalid { message: "$place.$key must hold text; quote the numbers" })
+    }
+    out
+}
+
+/// Splits a command line into words. Double quotes keep spaces together; there's no other syntax.
+pub fn words(line: str) -> Vec<str> fails { Invalid } {
+    let out: Vec<str> = []
+    let word = ""
+    let quoted = false
+    let started = false
+    for i in 0..line.len() {
+        let c = line.byte(i)
+        if c == '"' {
+            quoted = !quoted
+            started = true
+        } else if (c == ' ' || c == '\t') && !quoted {
+            if started { out.push(word.clone()) }
+            word = ""
+            started = false
+        } else {
+            // Bytes are copied one at a time, which is only sound for ASCII.
+            if c >= 128 { fail Invalid { message: "commands must be plain ASCII" } }
+            word.push(line[i..i + 1])
+            started = true
+        }
+    }
+    if quoted { fail Invalid { message: "a command has an unclosed quote" } }
+    if started { out.push(word) }
+    out
+}
+
+/// A relative path that stays inside its folder on Windows, with `/` between its parts.
+pub fn safe_relative(path: str) -> str fails { Invalid } {
+    let clean: Vec<str> = []
+    for part in path.replace("\\", "/").split("/") {
+        if part.is_empty() || part == "." || part == ".." || part.ends_with(".") || part.ends_with(" ") {
+            fail Invalid { message: "`$path` isn't a safe relative path" }
+        }
+        for i in 0..part.len() {
+            let c = part.byte(i)
+            if c < 32 || c == ':' || c == '*' || c == '?' || c == '"' || c == '<' || c == '>' || c == '|' { fail Invalid { message: "`$path` isn't a safe relative path" } }
+        }
+        let stem = std.text.ascii_lower_str(part.split(".")[0])
+        let devices: Vec<str> = ["con", "prn", "aux", "nul", "com1", "com2", "com3", "com4", "com5", "com6", "com7", "com8", "com9", "lpt1", "lpt2", "lpt3", "lpt4", "lpt5", "lpt6", "lpt7", "lpt8", "lpt9"]
+        if devices.contains(stem) { fail Invalid { message: "`$path` uses a reserved Windows name" } }
+        clean.push(part.clone())
+    }
+    std.text.join(clean, "/")
+}
+
+fn parse_volumes(container: std.json.Value, declared: Vec<str>) -> Vec<Volume> fails { Invalid } {
+    let out: Vec<Volume> = []
+    let .Some(volumes) = container.get_view("volumes") else { return out }
+    for target in members(volumes, "volumes")? {
+        let v = need(volumes, target, "volumes")?
+        allow(v, "volumes.$target", ["source"])?
+        let source = need_text(v, "source", "volumes.$target")?
+        if !source.starts_with("$${resources.") || !source.ends_with("}") {
+            fail Invalid { message: "volumes.$target.source must be $${resources.NAME}" }
+        }
+        let resource = source[12..source.len() - 1].clone()
+        if !declared.contains(resource) || !valid_name(resource) {
+            fail Invalid { message: "volumes.$target uses the undeclared resource `$resource`" }
+        }
+        let clean = safe_relative(target)?
+        for other in out {
+            let a = "${std.text.lower(other.target)}/"
+            let b = "${std.text.lower(clean)}/"
+            if a.starts_with(b) || b.starts_with(a) { fail Invalid { message: "volumes `${other.target}` and `$clean` overlap" } }
+            if other.resource == resource { fail Invalid { message: "resource `$resource` is mounted twice" } }
+        }
+        out.push(Volume { target: clean, resource })
+    }
+    out
+}
+
+fn parse_health(container: std.json.Value) -> Option<Health> fails { Invalid } {
+    let .Some(probe) = container.get_view("readinessProbe") else { return .None }
+    allow(probe, "readinessProbe", ["httpGet"])?
+    let get = need(probe, "httpGet", "readinessProbe")?
+    allow(get, "readinessProbe.httpGet", ["path", "port", "scheme"])?
+    if get.get_view("scheme") is .Some(s) {
+        if (s.as_str() ?? "") != "HTTP" { fail Invalid { message: "readinessProbe.httpGet.scheme must be HTTP" } }
+    }
+    let path = need_text(get, "path", "readinessProbe.httpGet")?
+    let port = need(get, "port", "readinessProbe.httpGet")?.as_u64() ?? 0
+    if !path.starts_with("/") || port == 0 || port > 65535 { fail Invalid { message: "readinessProbe.httpGet needs a path like /health and a port" } }
+    .Some(Health { path, port })
+}
+
+pub fn parse_recipe(text: str) -> Recipe fails { Invalid } {
+    let options = yaml.Options { allow_duplicate_keys: false, validate_aliases: true, ..yaml.Options.default() }
+    let doc = yaml.Doc.parse_with(text, options) catch { e => fail Invalid { message: "score.yaml: $e" } }
+    let root = yaml_value(doc, doc.root_id() ?? fail Invalid { message: "score.yaml is empty" })?
+    allow(root, "score", ["apiVersion", "metadata", "service", "containers", "resources"])?
+    if need_text(root, "apiVersion", "score")? != "score.dev/v1b1" { fail Invalid { message: "apiVersion must be score.dev/v1b1" } }
+    let metadata = need(root, "metadata", "score")?
+    let name = need_text(metadata, "name", "metadata")?
+
+    let release_command: Vec<str> = []
+    if metadata.get_view("annotations") is .Some(notes) {
+        for key in members(notes, "annotations")? {
+            if key == "tagalong/release-command" {
+                release_command = words(need_text(notes, key, "annotations")?)?
+            } else if key.starts_with("tagalong/") {
+                fail Invalid { message: "unknown annotation `$key`" }
+            }
+        }
+    }
+
+    let declared: Vec<str> = []
+    if root.get_view("resources") is .Some(resources) { declared = members(resources, "resources")? }
+
+    let containers = need(root, "containers", "score")?
+    let names = members(containers, "containers")?
+    if names.len() != 1 { fail Invalid { message: "Tagalong runs exactly one container per score.yaml" } }
+    let place = "containers.${names[0]}"
+    let container = need(containers, names[0], "containers")?
+    allow(container, place, ["image", "command", "args", "variables", "volumes", "readinessProbe"])?
+    if need_text(container, "image", place)? != "." { fail Invalid { message: "$place.image must be \".\": Tagalong runs the files in the zip, not an image" } }
+
+    let command = texts(container, "command", place)?
+    if command.is_empty() || command[0].is_empty() { fail Invalid { message: "$place.command is required" } }
+    for a in texts(container, "args", place)? { command.push(a.clone()) }
+
+    let env: Vec<Setting> = []
+    if container.get_view("variables") is .Some(vars) {
+        for key in members(vars, "$place.variables")? {
+            if key.is_empty() || key.contains("=") { fail Invalid { message: "`$key` isn't a valid variable name" } }
+            env.push(Setting { key: key.clone(), value: need_text(vars, key, "$place.variables")? })
+        }
+    }
+    Recipe { name, command, env, health: parse_health(container)?, volumes: parse_volumes(container, declared)?, release_command, declared }
+}
+
+/// Replaces `${metadata.name}` and `${resources.NAME.KEY}`; `$${` is a literal `${`.
+pub fn fill(text: str, recipe: Recipe, lookup: |str, str| -> Option<str>) -> str fails { Outage } {
+    let out = ""
+    let rest = text.clone()
+    loop {
+        let at = rest.find("$${") catch { NotFound => {
+            out.push(rest)
+            break
+        } }
+        if at > 0 && rest.byte(at - 1) == '$' {
+            out.push(rest[0..at - 1])
+            out.push("$${")
+            rest = rest[at + 2..rest.len()].clone()
+            continue
+        }
+        out.push(rest[0..at])
+        let end = rest.find_from("}", at) catch { NotFound => fail Outage { message: "`$text` has an unclosed placeholder" } }
+        let name = rest[at + 2..end].clone()
+        let parts = name.split(".")
+        if name == "metadata.name" {
+            out.push(recipe.name)
+        } else if parts.len() == 3 && parts[0] == "resources" && recipe.declared.contains(parts[1]) {
+            let value = lookup(parts[1], parts[2]) ?? fail Outage { message: "the server config needs [resources.${parts[1]}] ${parts[2]}" }
+            out.push(value)
+        } else {
+            fail Outage { message: "can't resolve the placeholder `$name`" }
+        }
+        rest = rest[end + 1..rest.len()].clone()
+    }
+    out
+}

@@ -1,0 +1,18 @@
+apiVersion: score.dev/v1b1
+metadata:
+  name: demo
+  annotations:
+    tagalong/release-command: ./demo.exe migrate
+containers:
+  app:
+    image: "."
+    command: [./demo.exe]
+    variables:
+      DB: "${resources.db.url}"
+    volumes:
+      uploads: { source: "${resources.uploads}" }
+    readinessProbe:
+      httpGet: { path: /health, port: 18080 }
+resources:
+  db: { type: postgres }
+  uploads: { type: volume }

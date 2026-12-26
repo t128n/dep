@@ -1,0 +1,11 @@
+namespace tagalong
+
+/// The release or a file someone wrote is wrong. Retrying the same input can't help.
+@derive(std.Show, std.Eq)
+pub struct Invalid { message: str }
+
+/// The machine, the network or the server configuration got in the way. Retrying may help.
+@derive(std.Show, std.Eq)
+pub struct Outage { message: str }
+
+pub fn io_message(e: std.sys.IoError) -> str { "${e.path}: ${e.kind}" }

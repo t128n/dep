@@ -1,0 +1,72 @@
+namespace tagalong
+
+/// The deploy stages, named after AWS CodeDeploy's lifecycle events. Everything before
+/// `ApplicationStop` leaves the running version alone.
+@derive(std.Json, std.Eq, std.Show, Copy)
+pub enum Stage { DownloadBundle, Install, AfterInstall, ApplicationStop, ApplicationStart, ValidateService }
+
+pub fn Stage.label(s: Stage) -> str {
+    match s {
+        .DownloadBundle => "DownloadBundle",
+        .Install => "Install",
+        .AfterInstall => "AfterInstall",
+        .ApplicationStop => "ApplicationStop",
+        .ApplicationStart => "ApplicationStart",
+        .ValidateService => "ValidateService",
+    }
+}
+
+pub fn Stage.is_live(s: Stage) -> bool { s is .ApplicationStop | .ApplicationStart | .ValidateService }
+
+@derive(std.Json, std.Eq)
+pub struct Active { id: u64, version: str }
+
+@derive(std.Json)
+pub struct Operation {
+    id: u64
+    version: str
+    /// What to go back to. `.None` on the first deployment.
+    previous: Option<Active>
+    stage: Stage
+    /// A deploy owns its folder and may delete it; a rollback only borrows an old one.
+    creates: bool
+}
+
+@derive(std.Json)
+pub struct Rejected { version: str, digest: str, stage: Stage, reason: str }
+
+@derive(std.Json)
+pub struct State {
+    schema: u64
+    next_id: u64
+    active: Option<Active>
+    pinned: Option<str>
+    in_progress: Option<Operation>
+    rejected: Vec<Rejected>
+}
+
+pub fn State.empty() -> State {
+    State { schema: 1, next_id: 1, active: .None, pinned: .None, in_progress: .None, rejected: [] }
+}
+
+/// `deployment.json`: what a deployment folder holds.
+@derive(std.Json)
+pub struct Deployment {
+    id: u64
+    version: str
+    tag: str
+    commit: str
+    asset: str
+    /// What GitHub published; empty when it had none.
+    digest: str
+    sha256: str
+    score_sha256: str
+    config_sha256: str
+    created: str
+    /// Linked folders inside `app`, removed before the folder is.
+    links: Vec<str>
+    health: Option<HealthCheck>
+}
+
+@derive(std.Json)
+pub struct HealthCheck { path: str, port: u64 }

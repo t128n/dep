@@ -1,0 +1,131 @@
+namespace tagalong
+
+pub struct Setting { key: str, value: str }
+
+pub struct ResourceConfig { name: str, settings: Vec<Setting> }
+
+/// `apps\<name>.toml`: how one server follows one repository.
+pub struct AppConfig {
+    name: str
+    host: str
+    repo: str
+    token: Option<str>
+    tag: str
+    asset: str
+    /// A recipe kept on the server. `.None` reads `score.yaml` from the zip.
+    score: Option<str>
+    strip: u64
+    keep: u64
+    health_timeout: u64
+    release_timeout: u64
+    allow_missing_digest: bool
+    resources: Vec<ResourceConfig>
+}
+
+fn every_byte(text: str, extra: str) -> bool {
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        let plain = (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')
+        if !plain && !extra.contains(text[i..i + 1]) { return false }
+    }
+    true
+}
+
+/// App names become service names, folder names and file names.
+pub fn valid_name(name: str) -> bool {
+    name.len() > 0 && name.len() <= 40 && every_byte(name, "-") && !name.starts_with("-") && !name.ends_with("-")
+}
+
+fn valid_repo(repo: str) -> bool {
+    let parts = repo.split("/")
+    if parts.len() != 2 { return false }
+    for p in parts {
+        if p.is_empty() || p == "." || p == ".." || !every_byte(p, "-_.ABCDEFGHIJKLMNOPQRSTUVWXYZ") { return false }
+    }
+    true
+}
+
+fn text_or(doc: toml.Value, key: str, fallback: str) -> str fails { Invalid } {
+    if doc.get(key) is .None { return fallback.clone() }
+    doc.get_str(key) ?? fail Invalid { message: "`$key` must be text" }
+}
+
+fn number_or(doc: toml.Value, key: str, fallback: u64) -> u64 fails { Invalid } {
+    if doc.get(key) is .None { return fallback }
+    let n = doc.get_int(key) ?? -1
+    if n < 0 || n > 86400 { fail Invalid { message: "`$key` must be a number from 0 to 86400" } }
+    n.to_u64()
+}
+
+fn optional_text(doc: toml.Value, key: str) -> Option<str> fails { Invalid } {
+    if doc.get(key) is .None { return .None }
+    .Some(text_or(doc, key, "")?)
+}
+
+fn parse_resources(doc: toml.Value) -> Vec<ResourceConfig> fails { Invalid } {
+    let out: Vec<ResourceConfig> = []
+    let .Some(table) = doc.get("resources") else { return out }
+    let .Table(entries) = table else { fail Invalid { message: "`resources` must be a table" } }
+    for e in entries {
+        let settings: Vec<Setting> = []
+        let .Table(values) = e.value else { fail Invalid { message: "[resources.${e.key}] must be a table" } }
+        for v in values {
+            let .Str(value) = v.value else { fail Invalid { message: "resources.${e.key}.${v.key} must be text" } }
+            settings.push(Setting { key: v.key.clone(), value: value.clone() })
+        }
+        out.push(ResourceConfig { name: e.key.clone(), settings })
+    }
+    out
+}
+
+pub fn parse_config(name: str, text: str) -> AppConfig fails { Invalid } {
+    if !valid_name(name) { fail Invalid { message: "app name `$name` must use a-z, 0-9 and `-`" } }
+    let doc = toml.parse(text) catch { toml.Error { line, msg, .. } => fail Invalid { message: "line $line: $msg" } }
+    let known: Vec<str> = ["host", "repo", "token", "tag", "asset", "score", "strip", "keep", "health_timeout", "release_timeout", "allow_missing_digest", "resources"]
+    if doc is .Table(entries) {
+        for e in entries {
+            if !known.contains(e.key) { fail Invalid { message: "unknown setting `${e.key}`" } }
+        }
+    }
+    let host = text_or(doc, "host", "github.com")?
+    if host.is_empty() || !every_byte(host, "-.:") { fail Invalid { message: "`host` must be a host name such as acme.ghe.com" } }
+    let repo = text_or(doc, "repo", "")?
+    if !valid_repo(repo) { fail Invalid { message: "`repo` must look like owner/name" } }
+    let tag = text_or(doc, "tag", "v{version}")?
+    if tag.split("{version}").len() != 2 { fail Invalid { message: "`tag` must contain {version} once" } }
+    let asset = text_or(doc, "asset", "")?
+    if asset.is_empty() { fail Invalid { message: "`asset` is required, such as app_{version}_windows_amd64.zip" } }
+    let score = text_or(doc, "score", "bundled")?
+    let keep = number_or(doc, "keep", 3)?
+    if keep == 0 { fail Invalid { message: "`keep` must be at least 1" } }
+    if !(doc.get("allow_missing_digest") is .None) && doc.get_bool("allow_missing_digest") is .None {
+        fail Invalid { message: "`allow_missing_digest` must be true or false" }
+    }
+    AppConfig {
+        name: name.clone()
+        token: optional_text(doc, "token")?
+        score: if score == "bundled" { .None } else { .Some(score) }
+        strip: number_or(doc, "strip", 0)?
+        health_timeout: number_or(doc, "health_timeout", 60)?
+        release_timeout: number_or(doc, "release_timeout", 600)?
+        allow_missing_digest: doc.get_bool("allow_missing_digest") ?? false
+        resources: parse_resources(doc)?
+        host, repo, tag, asset, keep
+    }
+}
+
+pub fn AppConfig.setting(c: AppConfig, resource: str, key: str) -> Option<str> {
+    for r in c.resources {
+        if r.name == resource {
+            for s in r.settings { if s.key == key { return .Some(s.value.clone()) } }
+        }
+    }
+    .None
+}
+
+/// The REST root for github.com, a data-residency tenant on ghe.com, or a GitHub Enterprise Server.
+pub fn AppConfig.api(c: AppConfig) -> str {
+    if c.host == "github.com" { return "https://api.github.com" }
+    if c.host.ends_with(".ghe.com") { return "https://api.${c.host}" }
+    "https://${c.host}/api/v3"
+}

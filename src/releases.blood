@@ -1,0 +1,109 @@
+namespace tagalong
+
+@derive(std.Json)
+pub struct Asset { name: str, url: str, size: u64, digest: str }
+
+@derive(std.Json)
+pub struct Release { tag: str, draft: bool, prerelease: bool, assets: Vec<Asset> }
+
+/// The last release list GitHub sent. It's kept beside its ETag so a 304 still has a list to plan from.
+@derive(std.Json)
+pub struct ReleaseCache { source: str, etag: str, releases: Vec<Release> }
+
+pub fn ReleaseCache.empty() -> ReleaseCache { ReleaseCache { source: "", etag: "", releases: [] } }
+
+/// A release this server could run.
+pub struct Candidate { version: str, tag: str, asset: Asset }
+
+fn text_field(v: std.json.Value, key: str) -> str {
+    let .Some(x) = v.get_view(key) else { return "" }
+    x.as_str() ?? ""
+}
+
+fn flag(v: std.json.Value, key: str) -> bool {
+    let .Some(x) = v.get_view(key) else { return false }
+    x.as_bool() ?? false
+}
+
+/// Reads GitHub's `GET /repos/{owner}/{repo}/releases` answer.
+pub fn parse_releases(body: str) -> Vec<Release> fails { Outage } {
+    let root = std.json.Value.parse(body) catch { _ => fail Outage { message: "GitHub sent a release list that isn't JSON" } }
+    if !root.is_array() { fail Outage { message: "GitHub sent an unexpected release list" } }
+    let out: Vec<Release> = []
+    for i in 0..root.len() {
+        let r = root.at_view(i) ?? break
+        let assets: Vec<Asset> = []
+        if r.get_view("assets") is .Some(list) {
+            for j in 0..list.len() {
+                let a = list.at_view(j) ?? break
+                // An asset that's still uploading has another state.
+                if text_field(a, "state") != "uploaded" { continue }
+                let size = if a.get_view("size") is .Some(n) { n.as_u64() ?? 0 } else { 0 }
+                assets.push(Asset { name: text_field(a, "name"), url: text_field(a, "url"), size, digest: text_field(a, "digest") })
+            }
+        }
+        out.push(Release { tag: text_field(r, "tag_name"), draft: flag(r, "draft"), prerelease: flag(r, "prerelease"), assets })
+    }
+    out
+}
+
+/// The version inside `tag`, when the tag fits the pattern and holds strict semver.
+pub fn version_of(pattern: str, tag: str) -> Option<str> {
+    let parts = pattern.split("{version}")
+    let before = parts[0]
+    let after = parts[1]
+    if tag.len() <= before.len() + after.len() || !tag.starts_with(before) || !tag.ends_with(after) { return .None }
+    let version = tag[before.len()..tag.len() - after.len()].clone()
+    let ok = try { let _ = semver.Version.parse(version)?; true } catch { _ => false }
+    if ok { .Some(version) } else { .None }
+}
+
+pub fn newer(a: str, b: str) -> bool {
+    let x = semver.Version.parse(a) catch { _ => return false }
+    let y = semver.Version.parse(b) catch { _ => return true }
+    x.cmp_precedence(y) is .Greater
+}
+
+/// The release for one exact version. Prereleases count here, because someone asked for it by name.
+pub fn find_version(releases: Vec<Release>, config: AppConfig, version: str) -> Option<Candidate> {
+    for r in releases {
+        if r.draft { continue }
+        let v = version_of(config.tag, r.tag) ?? continue
+        if v != version { continue }
+        let wanted = config.asset.replace("{version}", v).replace("{tag}", r.tag)
+        for a in r.assets {
+            if a.name == wanted { return .Some(Candidate { version: v, tag: r.tag.clone(), asset: a.clone() }) }
+        }
+    }
+    .None
+}
+
+fn stable(version: str) -> bool {
+    let v = semver.Version.parse(version) catch { _ => return false }
+    v.pre.is_empty()
+}
+
+/// The newest stable release that has its asset and hasn't failed here before.
+pub fn latest(releases: Vec<Release>, config: AppConfig, rejected: Vec<Rejected>) -> Option<Candidate> {
+    let best: Option<Candidate> = .None
+    for r in releases {
+        if r.draft || r.prerelease { continue }
+        let v = version_of(config.tag, r.tag) ?? continue
+        if !stable(v) { continue }
+        let c = find_version(releases, config, v) ?? continue
+        let failed = false
+        for x in rejected { if x.version == v && x.digest == c.asset.digest { failed = true } }
+        if failed { continue }
+        if best is .Some(b) { if !newer(v, b.version) { continue } }
+        best = .Some(c)
+    }
+    best
+}
+
+/// What a poll should deploy. A pinned app never moves by itself, and an app never moves backwards.
+pub fn plan(releases: Vec<Release>, config: AppConfig, state: State) -> Option<Candidate> {
+    if state.pinned is .Some(_) { return .None }
+    let c = latest(releases, config, state.rejected)?
+    if state.active is .Some(a) { if !newer(c.version, a.version) { return .None } }
+    .Some(c)
+}

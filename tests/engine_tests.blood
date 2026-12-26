@@ -1,0 +1,363 @@
+namespace tagalong
+
+// A server on a real temporary disk. `sim/` stands in for GitHub and the service manager:
+//   releases.json, *.zip   what GitHub serves
+//   <service>.exe-path     a service that exists; <service>.state holds its state
+//   fail-on                one platform call that fails once, like a power cut
+
+layer FakeFetch(move sim: str): Fetch needs { std.sys.Fs } {
+    fn get(url: str, _accept: str, _token: Option<str>, etag: str) -> Reply fails { Outage } {
+        if url.contains("/commits/") { return Reply { status: 200, etag: "", wait: .None, body: "c0ffee" } }
+        let body = read_file("$sim/releases.json")?
+        let now = text_sha256(body)
+        if etag == now { return Reply { status: 304, etag: now, wait: .None, body: "" } }
+        Reply { status: 200, etag: now, wait: .None, body }
+    }
+    fn download(url: str, _token: Option<str>, dest: str) fails { Outage } {
+        let _ = std.sys.Fs.copy_file("$sim/$url", dest) catch { e => fail outage(e) }
+    }
+    fn probe(_health: Health) -> Option<u64> fails { Outage } {
+        let path = "$sim/../apps/billing/current/app/http-status"
+        if !exists(path)? { return .None }
+        .Some(std.num.parse_u64(read_file(path)?.trim()) catch { _ => 0 })
+    }
+}
+
+/// `fail-on` holds "<call> <n>": the nth such call fails.
+fn trip(sim: str, op: str) needs { std.sys.Fs } fails { Outage } {
+    let path = "$sim/fail-on"
+    if !exists(path)? { return }
+    let plan = read_file(path)?.split(" ")
+    if plan[0] != op { return }
+    let left = std.num.parse_u64(plan[1]) catch { _ => 1 }
+    if left > 1 {
+        set(path, "$op ${left - 1}")?
+        return
+    }
+    std.sys.Fs.remove(path) catch { e => fail outage(e) }
+    fail Outage { message: "power cut at $op" }
+}
+
+fn set(path: str, text: str) needs { std.sys.Fs } fails { Outage } { std.sys.write_text(path, text) catch { e => fail outage(e) } }
+
+layer FakePlatform(move sim: str): Platform needs { std.sys.Fs } {
+    fn link(path: str, target: str) fails { Outage } {
+        trip(sim, "link")?
+        std.sys.Fs.symlink(target, path) catch { e => fail outage(e) }
+    }
+    fn unlink(path: str) fails { Outage } {
+        trip(sim, "unlink")?
+        let kind = std.sys.Fs.lstat(path) catch { _ => return }
+        if !(kind.kind is .Symlink) { fail Outage { message: "$path is a real folder" } }
+        std.sys.Fs.remove(path) catch { e => fail outage(e) }
+    }
+    fn ensure_service(name: str, exe: str, _automatic: bool) fails { Outage } {
+        set("$sim/$name.exe-path", exe)?
+        if !exists("$sim/$name.state")? { set("$sim/$name.state", "clean")? }
+    }
+    fn start_service(name: str) fails { Outage } {
+        trip(sim, "start")?
+        let exe = read_file("$sim/$name.exe-path")?
+        if !exists(exe)? { fail Outage { message: "$exe is missing" } }
+        let app = std.path.join(std.path.parent(std.path.parent(exe) catch { _ => "" }) catch { _ => "" }, "app")
+        if name.ends_with("-release") {
+            set("$sim/release-ran", app)?
+            set("$sim/$name.state", if exists("$app/release-fails")? { "failed" } else { "clean" })?
+        } else {
+            set("$sim/$name.state", if exists("$app/crashes")? { "failed" } else { "running" })?
+        }
+    }
+    fn stop_service(name: str) fails { Outage } {
+        trip(sim, "stop")?
+        if exists("$sim/$name.state")? { set("$sim/$name.state", "clean")? }
+    }
+    fn service_state(name: str) -> ServiceState fails { Outage } {
+        trip(sim, "state")?
+        if !exists("$sim/$name.state")? { return .Missing }
+        let s = read_file("$sim/$name.state")?
+        if s == "running" { .Running } else { .Stopped { clean: s == "clean" } }
+    }
+    fn protect_folder(_path: str, _readers: Vec<str>, _writers: Vec<str>) fails { Outage } {}
+    fn grant_write(_path: str, _writers: Vec<str>) fails { Outage } {}
+    fn encrypt(plain: str) -> str fails { Outage } { "sealed:$plain" }
+    fn decrypt(sealed: str) -> str fails { Outage } { sealed[7..sealed.len()].clone() }
+}
+
+const RECIPE: str = """
+apiVersion: score.dev/v1b1
+metadata:
+  name: billing
+  annotations: {tagalong/release-command: './migrate.exe up'}
+containers:
+  app:
+    image: "."
+    command: [./billing.exe]
+    variables: {DATABASE_URL: "$${resources.db.url}"}
+    volumes:
+      uploads: {source: "$${resources.uploads}"}
+    readinessProbe:
+      httpGet: {path: /health, port: 8080}
+resources:
+  db: {type: postgres}
+  uploads: {type: volume}
+"""
+
+const CONFIG: str = """
+repo = "acme/billing"
+asset = "billing_{version}.zip"
+keep = 2
+health_timeout = 3
+[resources.db]
+url = "secret:billing-db"
+"""
+
+/// Publishes a release whose zip holds the app plus `extra` files.
+fn publish(root: str, version: str, status: str, extra: Vec<str>) needs { std.sys.Fs } fails { Outage, zip.Error } {
+    let bundle = zip.Archive.new()
+    bundle.put("score.yaml", RECIPE, .Deflated)?
+    bundle.put("billing.exe", "app $version", .Deflated)?
+    bundle.put("migrate.exe", "migrate $version", .Deflated)?
+    bundle.put("http-status", status, .Stored)?
+    for name in extra { bundle.put(name, "from the zip", .Stored)? }
+    let bytes = zip.Archive.to_bytes(bundle)
+    let digest = std.enc.hex_32(std.crypto.sha256(bytes))
+    std.sys.Fs.write("$root/sim/billing_$version.zip", bytes) catch { e => fail outage(e) }
+    let entry = "{\"tag_name\":\"v$version\",\"assets\":[{\"name\":\"billing_$version.zip\",\"url\":\"billing_$version.zip\",\"size\":1,\"state\":\"uploaded\",\"digest\":\"sha256:$digest\"}]}"
+    let path = "$root/sim/releases.json"
+    let old = if exists(path)? { read_file(path)? } else { "[]" }
+    set(path, if old == "[]" { "[$entry]" } else { "[$entry,${old[1..old.len()]}" })?
+}
+
+fn server(root: str) -> Place needs { std.sys.Fs } fails { Outage } {
+    let home = Home { root: "$root/home", apps: "$root/apps", winsw: "$root/home/bin/winsw.exe" }
+    for d in ["home/apps", "home/bin", "home/logs", "home/secrets", "home/state", "apps", "sim"] { make_dir("$root/$d")? }
+    set("$root/home/bin/winsw.exe", "winsw")?
+    set("$root/home/apps/billing.toml", CONFIG)?
+    set("$root/home/secrets/billing-db", "sealed:postgres://p&w")?
+    Place { name: "billing", home }
+}
+
+fn live(p: Place) -> str needs { std.sys.Fs } fails { Outage } {
+    let exe = "${p.current()}/app/billing.exe"
+    if exists(exe)? { read_file(exe)? } else { "nothing" }
+}
+
+fn result(o: Outcome) -> str { match o { .Idle => "idle", .Live { version } => "live $version", .Failed { reason } => "failed: $reason" } }
+
+fn power_cut(p: Place) -> bool needs { Machine } {
+    try { let _ = tick(p)?; false } catch { Outage { message } => message.starts_with("power cut") }
+}
+
+test "a release goes live with its recipe, secret, migration and volume" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("tagalong")?
+        defer std.r#test.TempDir.close(move t)?
+        let sim = "${t.path()}/sim"
+        provide { FakeFetch(sim.clone()), FakePlatform(sim.clone()) } {
+            let p = server(t.path())?
+            publish(t.path(), "0.1.0", "200", ["uploads/seed.txt"])?
+            assert result(tick(p)?) == "live 0.1.0"
+            assert live(p)? == "app 0.1.0"
+            let service = read_file("${p.current()}/service/tagalong-billing.xml")?
+            assert service.contains("<env name=\"DATABASE_URL\" value=\"postgres://p&amp;w\"/>")
+            assert service.contains("name=\"DATA_DIR\"")
+            assert read_file("$sim/release-ran")?.ends_with("deployments/1/app")
+            assert read_file("${p.data()}/uploads/seed.txt")? == "from the zip"
+            let record = load_deployment(p, 1)?
+            assert record.commit == "c0ffee" && record.version == "0.1.0"
+            assert result(tick(p)?) == "idle"
+        }
+    }
+}
+
+test "data written by one version is there for the next, and survives pruning" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("tagalong")?
+        defer std.r#test.TempDir.close(move t)?
+        let sim = "${t.path()}/sim"
+        provide { FakeFetch(sim.clone()), FakePlatform(sim.clone()) } {
+            let p = server(t.path())?
+            publish(t.path(), "0.1.0", "200", [])?
+            let _ = tick(p)?
+            set("${p.current()}/app/uploads/invoice.pdf", "precious")?
+            for v in ["0.2.0", "0.3.0", "0.4.0"] {
+                publish(t.path(), v, "200", ["uploads/invoice.pdf"])?
+                assert result(tick(p)?) == "live $v"
+                assert read_file("${p.current()}/app/uploads/invoice.pdf")? == "precious"
+            }
+            assert !exists(p.deployment(1))? && !exists(p.deployment(2))?
+            assert exists(p.deployment(3))? && exists(p.deployment(4))?
+            assert read_file("${p.data()}/uploads/invoice.pdf")? == "precious"
+        }
+    }
+}
+
+test "a sick version is replaced by the old one and not tried again" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("tagalong")?
+        defer std.r#test.TempDir.close(move t)?
+        let sim = "${t.path()}/sim"
+        provide { FakeFetch(sim.clone()), FakePlatform(sim.clone()) } {
+            let p = server(t.path())?
+            publish(t.path(), "0.1.0", "200", [])?
+            let _ = tick(p)?
+            publish(t.path(), "0.2.0", "500", [])?
+            assert result(tick(p)?) == "failed: /health answered HTTP 500 after 3 seconds"
+            assert live(p)? == "app 0.1.0"
+            assert read_file("$sim/tagalong-billing.state")? == "running"
+            assert result(tick(p)?) == "idle"
+            publish(t.path(), "0.3.0", "200", ["crashes"])?
+            assert result(tick(p)?) == "failed: the service isn't running after 3 seconds"
+            assert live(p)? == "app 0.1.0"
+            publish(t.path(), "0.4.0", "200", [])?
+            assert result(tick(p)?) == "live 0.4.0"
+        }
+    }
+}
+
+test "a failed migration never stops the running version" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("tagalong")?
+        defer std.r#test.TempDir.close(move t)?
+        let sim = "${t.path()}/sim"
+        provide { FakeFetch(sim.clone()), FakePlatform(sim.clone()) } {
+            let p = server(t.path())?
+            publish(t.path(), "0.1.0", "200", [])?
+            let _ = tick(p)?
+            publish(t.path(), "0.2.0", "200", ["release-fails"])?
+            assert result(tick(p)?).starts_with("failed: the release command failed")
+            assert live(p)? == "app 0.1.0"
+            assert load_state(p)?.rejected[0].stage == .AfterInstall
+            assert !exists(p.deployment(2))?
+        }
+    }
+}
+
+test "a tampered download is refused and the running version stays" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("tagalong")?
+        defer std.r#test.TempDir.close(move t)?
+        let sim = "${t.path()}/sim"
+        provide { FakeFetch(sim.clone()), FakePlatform(sim.clone()) } {
+            let p = server(t.path())?
+            publish(t.path(), "0.1.0", "200", [])?
+            let _ = tick(p)?
+            publish(t.path(), "0.2.0", "200", [])?
+            set("$sim/billing_0.2.0.zip", "evil")?
+            let message = try { result(tick(p)?) } catch { Outage { message } => message }
+            assert message.contains("doesn't match GitHub's digest")
+            assert live(p)? == "app 0.1.0"
+            assert load_state(p)?.in_progress is .None
+        }
+    }
+}
+
+test "a power cut at any step is undone, and the version still deploys later" {
+    let cuts: u64 = 0
+    for op in ["link", "unlink", "stop", "state"] {
+        for nth in 1u64..=4 {
+            provide { std.sys.Host } {
+                let t = std.r#test.TempDir.with_prefix("tagalong")?
+                defer std.r#test.TempDir.close(move t)?
+                let sim = "${t.path()}/sim"
+                provide { FakeFetch(sim.clone()), FakePlatform(sim.clone()) } {
+                    let p = server(t.path())?
+                    publish(t.path(), "0.1.0", "200", [])?
+                    let _ = tick(p)?
+                    set("${p.data()}/uploads/invoice.pdf", "precious")?
+                    let before = read_file("$sim/releases.json")?
+                    publish(t.path(), "0.2.0", "200", [])?
+                    let after = read_file("$sim/releases.json")?
+                    set("$sim/fail-on", "$op $nth")?
+                    let cut = power_cut(p)
+                    if exists("$sim/fail-on")? { std.sys.Fs.remove("$sim/fail-on")? }
+                    if cut {
+                        cuts += 1
+                        // With the release withdrawn, only recovery can bring the app back.
+                        set("$sim/releases.json", before)?
+                        assert result(tick(p)?) == "idle"
+                        assert live(p)? == "app 0.1.0"
+                        assert read_file("$sim/tagalong-billing.state")? == "running"
+                        assert !exists(p.deployment(2))?
+                        set("$sim/releases.json", after)?
+                        assert result(tick(p)?) == "live 0.2.0"
+                    }
+                    assert live(p)? == "app 0.2.0"
+                    assert read_file("${p.current()}/app/uploads/invoice.pdf")? == "precious"
+                    assert load_state(p)?.in_progress is .None && load_state(p)?.rejected.is_empty()
+                }
+            }
+        }
+    }
+    assert cuts >= 7
+}
+
+test "rollback pins the old version until it's unpinned" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("tagalong")?
+        defer std.r#test.TempDir.close(move t)?
+        let sim = "${t.path()}/sim"
+        provide { FakeFetch(sim.clone()), FakePlatform(sim.clone()) } {
+            let p = server(t.path())?
+            for v in ["0.1.0", "0.2.0"] {
+                publish(t.path(), v, "200", [])?
+                let _ = tick(p)?
+            }
+            assert result(rollback(p, .None)?) == "live 0.1.0"
+            assert result(tick(p)?) == "idle"
+            assert live(p)? == "app 0.1.0"
+            set_pin(p, false)?
+            assert result(tick(p)?) == "live 0.2.0"
+        }
+    }
+}
+
+test "redeploying a version picks up new config and keeps the old deployment" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("tagalong")?
+        defer std.r#test.TempDir.close(move t)?
+        let sim = "${t.path()}/sim"
+        provide { FakeFetch(sim.clone()), FakePlatform(sim.clone()) } {
+            let p = server(t.path())?
+            publish(t.path(), "0.1.0", "200", [])?
+            let _ = tick(p)?
+            set_secret(p.home, "billing-db", "postgres://new")?
+            assert result(deploy_now(p, .None)?) == "live 0.1.0"
+            assert read_file("${p.current()}/service/tagalong-billing.xml")?.contains("postgres://new")
+            assert read_file("${p.deployment(1)}/service/tagalong-billing.xml")?.contains("p&amp;w")
+        }
+    }
+}
+
+test "importing fills an empty volume and refuses a full one" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("tagalong")?
+        defer std.r#test.TempDir.close(move t)?
+        let sim = "${t.path()}/sim"
+        provide { FakeFetch(sim.clone()), FakePlatform(sim.clone()) } {
+            let p = server(t.path())?
+            make_dir("${t.path()}/old/2024")?
+            set("${t.path()}/old/2024/a.txt", "kept")?
+            import_volume(p, "uploads", "${t.path()}/old")?
+            assert read_file("${p.data()}/uploads/2024/a.txt")? == "kept"
+            let again = try { import_volume(p, "uploads", "${t.path()}/old")?; "" } catch { Outage { message } => message }
+            assert again.contains("already holds data")
+        }
+    }
+}
+
+test "a zip can't write outside its folder" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("tagalong")?
+        defer std.r#test.TempDir.close(move t)?
+        for bad in ["../evil.txt", "a/../../evil.txt", "C:/evil.txt", "..\\evil.txt", "/evil.txt"] {
+            let bundle = zip.Archive.new()
+            bundle.put("ok.txt", "ok", .Stored)?
+            bundle.put(bad, "evil", .Stored)?
+            std.sys.Fs.write("${t.path()}/x.zip", zip.Archive.to_bytes(bundle))?
+            let got = try { unzip("${t.path()}/x.zip", "${t.path()}/out", 0)?; "written" } catch { Invalid { message } => message, Outage { message } => message }
+            assert got.contains("safe relative path")
+            assert !exists("${t.path()}/out/ok.txt")? && !exists("${t.path()}/evil.txt")?
+        }
+    }
+}

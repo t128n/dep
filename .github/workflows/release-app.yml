@@ -1,0 +1,44 @@
+# Reusable: builds a tagged commit and publishes a release Tagalong can deploy.
+name: Release app
+on:
+  workflow_call:
+    inputs:
+      app: { type: string, required: true }
+      tag: { type: string, required: true }
+      ref: { type: string, default: "", description: The commit to build; defaults to the tag }
+      tag-prefix: { type: string, default: v }
+      main: { type: string, default: "." }
+permissions:
+  contents: write
+concurrency:
+  group: release-${{ inputs.tag }}
+jobs:
+  release:
+    # Node modules with native code only build on Windows.
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+        with: { ref: "${{ inputs.ref || inputs.tag }}" }
+      - if: hashFiles('go.mod') != ''
+        uses: actions/setup-go@v5
+        with: { go-version-file: go.mod }
+      - if: hashFiles('package-lock.json') != ''
+        uses: actions/setup-node@v4
+        with: { node-version: lts/*, cache: npm }
+      - id: version
+        shell: bash
+        env: { TAG: "${{ inputs.tag }}", PREFIX: "${{ inputs.tag-prefix }}" }
+        run: echo "version=${TAG#"$PREFIX"}" >> "$GITHUB_OUTPUT"
+      - id: pack
+        uses: t128n/deploy/pack@main
+        with:
+          app: ${{ inputs.app }}
+          version: ${{ steps.version.outputs.version }}
+          main: ${{ inputs.main }}
+      # gh uploads to a draft and publishes last, so a poll never sees a release without its zip.
+      - shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+          ZIP: ${{ steps.pack.outputs.zip }}
+        run: gh release create "$TAG" "$ZIP" --verify-tag --generate-notes

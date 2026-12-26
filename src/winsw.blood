@@ -1,0 +1,55 @@
+namespace tagalong
+
+fn xml(text: str) -> str {
+    text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;")
+}
+
+/// Quotes one argument the way Windows programs split their command line.
+pub fn quote_arg(arg: str) -> str {
+    if !arg.is_empty() && !arg.contains(" ") && !arg.contains("\t") && !arg.contains("\"") { return arg.clone() }
+    let out = "\""
+    let slashes: u64 = 0
+    let start: u64 = 0
+    for i in 0..arg.len() {
+        let c = arg.byte(i)
+        if c == '\\' { slashes += 1 }
+        else {
+            if c == '"' {
+                out.push(arg[start..i])
+                for _ in 0..slashes + 1 { out.push("\\") }
+                start = i
+            }
+            slashes = 0
+        }
+    }
+    out.push(arg[start..arg.len()])
+    for _ in 0..slashes { out.push("\\") }
+    out.push("\"")
+    out
+}
+
+pub struct ServiceFile {
+    id: str
+    command: Vec<str>
+    folder: str
+    logs: str
+    env: Vec<Setting>
+}
+
+/// The WinSW 2.x file for one program. WinSW expands `%NAME%` in it when `NAME` exists.
+pub fn ServiceFile.render(s: ServiceFile) -> str {
+    let args = ""
+    for i in 1..s.command.len() {
+        if i > 1 { args.push(" ") }
+        args.push(quote_arg(s.command[i]))
+    }
+    let out = "<service>\n  <id>${xml(s.id)}</id>\n  <name>${xml(s.id)}</name>\n  <description>Managed by Tagalong</description>\n"
+    out.push("  <executable>${xml(s.command[0])}</executable>\n")
+    if !args.is_empty() { out.push("  <arguments>${xml(args)}</arguments>\n") }
+    out.push("  <workingdirectory>${xml(s.folder)}</workingdirectory>\n  <logpath>${xml(s.logs)}</logpath>\n")
+    out.push("  <log mode=\"roll-by-size\">\n    <sizeThreshold>10240</sizeThreshold>\n    <keepFiles>8</keepFiles>\n  </log>\n")
+    out.push("  <stoptimeout>30 sec</stoptimeout>\n")
+    for e in s.env { out.push("  <env name=\"${xml(e.key)}\" value=\"${xml(e.value)}\"/>\n") }
+    out.push("</service>\n")
+    out
+}

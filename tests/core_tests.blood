@@ -1,0 +1,135 @@
+namespace tagalong
+
+fn sample_config(extra: str) -> AppConfig fails { Invalid } {
+    parse_config("billing", "repo = 'acme/billing'\nasset = 'billing_{version}.zip'\n$extra")?
+}
+
+fn release(tag: str, prerelease: bool, digest: str) -> Release {
+    let version = version_of("v{version}", tag) ?? "none"
+    Release { tag: tag.clone(), draft: false, prerelease, assets: [Asset { name: "billing_$version.zip", url: "u", size: 1, digest: digest.clone() }] }
+}
+
+fn running(version: str) -> State {
+    State { active: .Some(Active { id: 1, version: version.clone() }), ..State.empty() }
+}
+
+fn planned(releases: Vec<Release>, state: State) -> str fails { Invalid } {
+    match plan(releases, sample_config("")?, state) { .Some(c) => c.version, .None => "nothing" }
+}
+
+fn config_error(text: str) -> str {
+    try { let _ = parse_config("billing", text)?; "accepted" } catch { Invalid { message } => message }
+}
+
+fn recipe_error(text: str) -> str {
+    try { let _ = parse_recipe(text)?; "accepted" } catch { Invalid { message } => message }
+}
+
+fn recipe_text(container: str, rest: str) -> str {
+    "apiVersion: score.dev/v1b1\nmetadata: {name: billing}\ncontainers:\n  app:\n    image: '.'\n    command: [billing.exe]\n$container\n$rest"
+}
+
+test "each GitHub flavour has its own API root" {
+    assert sample_config("")?.api() == "https://api.github.com"
+    assert sample_config("host = 'acme.ghe.com'")?.api() == "https://api.acme.ghe.com"
+    assert sample_config("host = 'git.acme.com'")?.api() == "https://git.acme.com/api/v3"
+}
+
+test "config mistakes are named" {
+    assert config_error("repo = 'acme/billing'\nasset = 'a'\nkep = 3") == "unknown setting `kep`"
+    assert config_error("repo = 'billing'\nasset = 'a'") == "`repo` must look like owner/name"
+    assert config_error("repo = '../x'\nasset = 'a'") == "`repo` must look like owner/name"
+    assert config_error("repo = 'acme/billing'") == "`asset` is required, such as app_{version}_windows_amd64.zip"
+    assert config_error("repo = 'acme/billing'\nasset = 'a'\ntag = 'latest'") == "`tag` must contain {version} once"
+    assert config_error("repo = 'acme/billing'\nasset = 'a'\nkeep = 0") == "`keep` must be at least 1"
+    assert !valid_name("..") && !valid_name("a/b") && !valid_name("A") && valid_name("billing-api")
+}
+
+test "versions sort by number, not by text" {
+    let releases: Vec<Release> = [release("v0.9.0", false, "a"), release("v0.10.0", false, "b"), release("v0.2.0", false, "c")]
+    assert planned(releases, State.empty())? == "0.10.0"
+    assert planned(releases, running("0.9.0"))? == "0.10.0"
+}
+
+test "polling never goes back or repeats the running version" {
+    let releases: Vec<Release> = [release("v0.2.0", false, "a"), release("v0.1.0", false, "b")]
+    assert planned(releases, running("0.2.0"))? == "nothing"
+    assert planned(releases, running("0.3.0"))? == "nothing"
+}
+
+test "prereleases, drafts and foreign tags are skipped" {
+    let draft = Release { draft: true, ..release("v0.8.0", false, "d") }
+    let releases: Vec<Release> = [release("v0.9.0", true, "a"), release("v0.7.0-rc.1", false, "b"), draft, release("api@0.6.0", false, "c"), release("nightly", false, "e"), release("v0.1.0", false, "f")]
+    assert planned(releases, State.empty())? == "0.1.0"
+}
+
+test "a release without its asset is skipped until the asset arrives" {
+    let bare = Release { tag: "v0.3.0", draft: false, prerelease: false, assets: [] }
+    assert planned([bare, release("v0.2.0", false, "a")], State.empty())? == "0.2.0"
+}
+
+test "a version that failed is skipped, but a rebuilt asset gets another chance" {
+    let state = State { rejected: [Rejected { version: "0.3.0", digest: "bad", stage: .ValidateService, reason: "" }], ..running("0.2.0") }
+    assert planned([release("v0.3.0", false, "bad")], state)? == "nothing"
+    assert planned([release("v0.3.0", false, "good")], state)? == "0.3.0"
+}
+
+test "a pinned app stays put" {
+    let state = State { pinned: .Some("0.1.0"), ..running("0.1.0") }
+    assert planned([release("v0.2.0", false, "a")], state)? == "nothing"
+}
+
+test "GitHub's answer is read, and assets still uploading are left out" {
+    let body = r#"[{"tag_name":"v0.1.0","draft":false,"prerelease":false,"assets":[
+        {"name":"a.zip","url":"https://x/1","size":5,"digest":"sha256:ab","state":"uploaded"},
+        {"name":"b.zip","url":"https://x/2","size":5,"digest":null,"state":"starter"}]}]"#
+    let releases = parse_releases(body)?
+    assert releases.len() == 1 && releases[0].assets.len() == 1
+    assert releases[0].assets[0].digest == "sha256:ab"
+}
+
+test "state survives a round trip through JSON" {
+    let state = State { in_progress: .Some(Operation { id: 8, version: "0.2.0", previous: .Some(Active { id: 7, version: "0.1.0" }), stage: .ApplicationStop, creates: true }), ..running("0.1.0") }
+    let back = std.json.decode<State>(std.json.encode(state))?
+    let op = back.in_progress ?? fail NotFound {}
+    assert op.stage == .ApplicationStop && op.id == 8 && op.creates
+    assert (op.previous ?? fail NotFound {}).id == 7
+    assert Stage.is_live(op.stage) && !Stage.is_live(.AfterInstall)
+}
+
+test "a full recipe is read" {
+    let text = "apiVersion: score.dev/v1b1\nmetadata:\n  name: billing\n  annotations:\n    tagalong/release-command: 'migrate.exe up \"two words\"'\nservice:\n  ports:\n    http: {port: 8080}\ncontainers:\n  app:\n    image: '.'\n    command: [billing.exe]\n    args: ['--port', '8080']\n    variables:\n      DB: '$${resources.db.url}'\n    volumes:\n      storage/db: {source: '$${resources.files}'}\n    readinessProbe:\n      httpGet: {path: /health, port: 8080}\nresources:\n  db: {type: postgres}\n  files: {type: volume}\n"
+    let r = parse_recipe(text)?
+    assert std.text.join(r.command, "|") == "billing.exe|--port|8080"
+    assert std.text.join(r.release_command, "|") == "migrate.exe|up|two words"
+    assert r.volumes.len() == 1 && r.volumes[0].target == "storage/db" && r.volumes[0].resource == "files"
+    assert r.health == .Some(Health { path: "/health", port: 8080 })
+    let url = fill(r.env[0].value, r, { _a, _b => .Some("postgres://x") })?
+    assert url == "postgres://x"
+}
+
+test "the recipe refuses what it can't honour" {
+    assert recipe_error(recipe_text("    livenessProbe: {}", "")) == "containers.app.livenessProbe isn't supported by Tagalong"
+    assert recipe_error(recipe_text("    resources: {limits: {cpu: '1'}}", "")) == "containers.app.resources isn't supported by Tagalong"
+    assert recipe_error(recipe_text("    variables: {PORT: 8080}", "")) == "containers.app.variables.PORT must be text"
+    assert recipe_error("apiVersion: score.dev/v1b1\nmetadata: {name: x}\ncontainers:\n  a: {image: nginx, command: [x]}") == "containers.a.image must be \".\": Tagalong runs the files in the zip, not an image"
+    assert recipe_error(recipe_text("", "extra: 1")) == "score.extra isn't supported by Tagalong"
+}
+
+test "volumes stay inside the app and apart from each other" {
+    let resources = "resources: {a: {type: volume}, b: {type: volume}}"
+    for bad in ["../data", "/data", "C:/data", "a/../b", "data.", "nul", "x//y"] {
+        let got = recipe_error(recipe_text("    volumes:\n      '$bad': {source: '$${resources.a}'}", resources))
+        assert got.contains("safe relative path") || got.contains("reserved Windows name")
+    }
+    assert recipe_error(recipe_text("    volumes:\n      Up: {source: '$${resources.a}'}\n      up/x: {source: '$${resources.b}'}", resources)) == "volumes `Up` and `up/x` overlap"
+    assert recipe_error(recipe_text("    volumes:\n      up: {source: '$${resources.zzz}'}", resources)) == "volumes.up uses the undeclared resource `zzz`"
+}
+
+test "placeholders fill in, escape and fail by name" {
+    let r = parse_recipe(recipe_text("", "resources: {db: {type: x}}"))?
+    assert fill("a$${metadata.name}b", r, { _a, _b => .None })? == "abillingb"
+    assert fill("$$$${HOME}", r, { _a, _b => .None })? == "$${HOME}"
+    let message = try { fill("$${resources.db.url}", r, { _a, _b => .None })? } catch { Outage { message } => message }
+    assert message == "the server config needs [resources.db] url"
+}
