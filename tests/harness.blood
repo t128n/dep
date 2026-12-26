@@ -7,7 +7,7 @@ namespace tagalong
 //   file <path> = <text>           lacks <path> <text>           no <path>           write <path> <text>           remove <path>
 //   fail cut|glitch <op> <n>       the nth call of an op fails; after a cut everything fails until `reboot`
 // Paths start in the temporary folder: `home`, `apps` or `sim`, which holds GitHub and the services.
-// The files sim/disk-full and sim/stuck make copies of b.txt, or deletions of deployments, fail.
+// A file sim/<name>.state alone is a foreign service. The files sim/disk-full and sim/stuck make copies of b.txt, or deletions of deployments, fail.
 
 const RECIPE: str = """
 apiVersion: score.dev/v1b1
@@ -72,23 +72,30 @@ layer FakeWindows(move sim: str): Windows needs { std.sys.Fs } {
             _ => {}
         }
         let s = task.service.clone() ?? return ""
-        let state = "$sim/${s.name}.state"
+        // Windows ignores case in service names. One without a .json file isn't Tagalong's.
+        let name = std.text.lower(s.name)
+        let state = "$sim/$name.state"
+        let foreign = has(state) && !has("$sim/$name.json")
+        if foreign && (task.op == "check" || task.op == "apply") { fail trouble("service ${s.name} already exists and isn't Tagalong's") }
+        if foreign { return "missing" }
         match task.op {
+            "check" => if s.manager == "nssm" && !has("${task.target}/nssm.exe") { fail trouble("nssm.exe is missing") },
             "apply" => {
                 if text(state) == "running" { fail trouble("${s.name} was changed while it ran") }
-                save("$sim/${s.name}.json", s)?
+                save("$sim/$name.json", s)?
                 put(state, "done")?
             }
             "start" => {
-                let folder = load<Service>("$sim/${s.name}.json")?.folder
+                let folder = load<Service>("$sim/$name.json")?.folder
                 put("$sim/starts", "${text("$sim/starts")} ${s.name}")?
                 if s.automatic {
                     put("$sim/serving", folder)?
                     put(state, if has("$folder/crashes") { "failed" } else { "running" })?
-                } else { put(state, if has("$folder/release-fails") { "failed" } else if has("$folder/release-hangs") { "running" } else { "done" })? }
+                } else if has("$folder/release-vanishes") { let _ = try std.sys.Fs.remove(state) }
+                else { put(state, if has("$folder/release-fails") { "failed" } else if has("$folder/release-hangs") { "running" } else { "done" })? }
             }
             "stop" => { if has(state) { put(state, "done")? } }
-            "remove" => for path in [state, "$sim/${s.name}.json"] { let _ = try std.sys.Fs.remove(path) },
+            "remove" => for path in [state, "$sim/$name.json"] { let _ = try std.sys.Fs.remove(path) },
             "state" => return if has(state) { text(state) } else { "missing" },
             _ => {}
         }
@@ -111,7 +118,8 @@ layer BadDisk(move sim: str): std.sys.Fs needs { std.sys.Fs } {
 fn publish(sim: str, words: Vec<str>) needs { std.sys.Fs } fails { Fault, zip.Error } {
     let version = words[1]
     let bundle = zip.Archive.new()
-    bundle.put("score.yaml", RECIPE, .Deflated)?
+    let command = if words.contains("secret-in-command") { "[./billing.exe, '$${resources.db.url}']" } else { "[./billing.exe]" }
+    bundle.put("score.yaml", RECIPE.replace("[./billing.exe]", command), .Deflated)?
     for exe in ["billing.exe", "migrate.exe"] { bundle.put(exe, version, .Deflated)? }
     bundle.put("http-status", words[2], .Stored)?
     for i in 3..words.len() { bundle.put(words[i], "from the zip", .Stored)? }

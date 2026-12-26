@@ -47,14 +47,14 @@ struct Score {
 }
 
 @derive(std.Json)
-struct Metadata { name: str, annotations: Map<str, str> = Map.new() }
+struct Metadata { name: str, annotations: Map<str, std.json.Value> = Map.new() }
 
 @derive(std.Json)
 struct Container {
     image: str
     command: Vec<str>
     args: Vec<str> = Vec.new()
-    variables: Map<str, str> = Map.new()
+    variables: Map<str, std.json.Value> = Map.new()
     volumes: Map<str, Mount> = Map.new()
     readinessProbe: Option<Probe> = .None
 }
@@ -127,7 +127,7 @@ pub fn parse_config(text: str) -> Config fails { Fault } {
     let repo = c.repo.split("/")
     let service = c.service.name ?? "x"
     let managers: Vec<str> = ["winsw", "nssm", "native"]
-    let problem = if repo.len() != 2 || !(repo.all { r => only_has(r, "-_.") && !r.starts_with(".") }) { "`repo` must look like owner/name" }
+    let problem = if repo.len() != 2 || !(repo.all { r => only_has(r, "-_.") && !r.trim_matches(".").is_empty() }) { "`repo` must look like owner/name" }
         else if !only_has(c.host, "-.:") { "`host` must be a host name such as acme.ghe.com" }
         else if c.tag.split("{version}").len() != 2 { "`tag` must contain {version} once" }
         else if c.asset.is_empty() { "`asset` is empty" }
@@ -167,7 +167,7 @@ fn yaml_value(doc: yaml.Doc, id: yaml.NodeId) -> std.json.Value fails { Fault } 
 pub fn words(line: str) -> Vec<str> fails { Fault } {
     let out: Vec<str> = []
     let word: Option<str> = .None
-    let parts = line.split("\"")
+    let parts = line.replace("\t", " ").split("\"")
     if parts.len() % 2 == 0 { fail reject("a command has an unclosed quote") }
     for i in 0..parts.len() {
         // Odd parts were inside quotes, and continue the word they touch.
@@ -200,7 +200,11 @@ pub fn safe_relative(path: str) -> str fails { Fault } {
 }
 
 fn has_any(text: str, bad: str) -> bool {
-    for i in 0..text.len() { if text.byte(i) < 32 || bad.contains(text[i..i + 1]) { return true } }
+    // Bytes, because slicing inside a multi-byte character traps. `bad` is ASCII.
+    for i in 0..text.len() {
+        if text.byte(i) < 32 { return true }
+        for j in 0..bad.len() { if text.byte(i) == bad.byte(j) { return true } }
+    }
     false
 }
 
@@ -215,7 +219,11 @@ pub fn parse_recipe(text: str) -> Recipe fails { Fault } {
     let c = score.containers.values()[0].clone()
     if c.image != "." { fail reject("image must be \".\": Tagalong runs the files in the zip, not an image") }
     if c.command.is_empty() || c.command[0].is_empty() { fail reject("`command` is empty") }
-    for key in c.variables.keys() { if key.is_empty() || key.contains("=") { fail reject("`$key` isn't a valid variable name") } }
+    let env: Map<str, str> = Map.new()
+    for key in c.variables.keys() {
+        if key.is_empty() || key.contains("=") { fail reject("`$key` isn't a valid variable name") }
+        env.insert(key.clone(), (c.variables.lookup(key) ?? .Null).as_str() ?? fail reject("the variable $key must be text; put it in quotes"))
+    }
 
     let health: Option<Health> = .None
     if c.readinessProbe is .Some(probe) {
@@ -241,12 +249,12 @@ pub fn parse_recipe(text: str) -> Recipe fails { Fault } {
     }
     let release_command: Vec<str> = []
     for key in score.metadata.annotations.keys() {
-        if key == "tagalong/release-command" { release_command = words(score.metadata.annotations.lookup(key) ?? "")? }
+        if key == "tagalong/release-command" { release_command = words((score.metadata.annotations.lookup(key) ?? .Null).as_str() ?? fail reject("the release command must be text"))? }
         else if key.starts_with("tagalong/") { fail reject("unknown annotation `$key`") }
     }
     let command = c.command.clone()
     for a in c.args { command.push(a.clone()) }
-    Recipe { name: score.metadata.name.clone(), command, env: c.variables.clone(), health, volumes, release_command }
+    Recipe { name: score.metadata.name.clone(), command, env, health, volumes, release_command }
 }
 
 /// Replaces `${metadata.name}` and `${resources.NAME.KEY}`; `$${` is a literal `${`.
@@ -255,7 +263,7 @@ pub fn fill(text: str, values: Map<str, str>) -> str fails { Fault } {
     let parts = text.split("$${")
     for i in 0..parts.len() {
         if i == 0 { out.push(parts[0]); continue }
-        if out.ends_with("$") {
+        if parts[i - 1].ends_with("$") {
             out = "${out[0..out.len() - 1]}$${${parts[i]}"
             continue
         }

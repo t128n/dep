@@ -53,6 +53,8 @@ try {
   foreach ($u in 'svc-demo', 'squatter') { New-LocalUser $u -Password (ConvertTo-SecureString 'Svc-9!demoPw' -AsPlainText -Force) | Out-Null }
 
   Set-App demo
+  Publish 0.0.1 sick
+  Check 'a sick first release is reported' (Invoke-Tagalong poll demo) 1
   Deploy 0.1.0
   Check 'runs as its own account' (Get-Page who) 'NT SERVICE\tagalong-demo'
   Check 'secret arrives intact' (Get-Page secret) 'postgres://p&w"<%x%'
@@ -98,6 +100,10 @@ try {
   Set-App demo "account = `"$env:COMPUTERNAME\\$env:USERNAME`"`npassword = `"secret:account`""
   Publish 0.6.1
   Check 'an administrator account is refused' (Invoke-Tagalong poll demo) 1
+  Set-App demo 'name = "Spooler"'
+  Check 'another service is refused' (Invoke-Tagalong poll demo) 1
+  Check 'and left alone' (Get-Service Spooler).Status 'Running'
+  Check 'and the app still runs' (Get-Page version) 0.6.0
   Set-App demo
   Check 'old deployments are pruned' @(Get-ChildItem "$demo\deployments").Count 2
 

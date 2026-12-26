@@ -26,7 +26,7 @@ test "config mistakes are named" {
 }
 
 fn recipe(container: str, rest: str) -> str {
-    "apiVersion: score.dev/v1b1\nmetadata: {name: billing, team: x}\nservice: {ports: {http: {port: 80}}}\ncontainers:\n  app:\n    image: '.'\n    command: [billing.exe]\n    $container\n$rest"
+    "apiVersion: score.dev/v1b1\nmetadata: {name: billing, annotations: {team/size: 5}}\nservice: {ports: {http: {port: 80}}}\ncontainers:\n  app:\n    image: '.'\n    command: [billing.exe]\n    $container\n$rest"
 }
 
 test "the recipe refuses what it can't honour" {
@@ -35,7 +35,7 @@ test "the recipe refuses what it can't honour" {
         ("", "", "fine")
         ("livenessProbe: {}", "", "containers.app.livenessProbe isn't supported by Tagalong")
         ("resources: {limits: {cpu: '1'}}", "", "containers.app.resources isn't supported by Tagalong")
-        ("variables: {PORT: 8080}", "", "`variables` is missing or isn't text")
+        ("variables: {PORT: 8080}", "", "the variable PORT must be text; put it in quotes")
         ("readinessProbe: {httpGet: {path: health, port: 80}}", "", "readinessProbe.httpGet needs a path like /health and a port, over HTTP")
         ("volumes: {Up: {source: '$${resources.a}'}, up/x: {source: '$${resources.b}'}}", "$two", "volumes `Up` and `up/x` overlap")
         ("volumes: {x: {source: '$${resources.a}'}, y: {source: '$${resources.a}'}}", "$two", "resource `a` is mounted twice")
@@ -48,7 +48,7 @@ test "the recipe refuses what it can't honour" {
 }
 
 test "a command splits at spaces outside quotes" {
-    let cases: Vec<(str, str)> = [("migrate.exe  up", "migrate.exe|up"), ("a \"two words\" --x=\"y z\" \"\"", "a|two words|--x=y z|"), ("", "")]
+    let cases: Vec<(str, str)> = [("migrate.exe \tup", "migrate.exe|up"), ("a \"two words\" --x=\"y z\" \"\"", "a|two words|--x=y z|"), ("", "")]
     for (line, want) in cases { assert std.text.join(words(line)?, "|") == want }
 }
 
@@ -57,6 +57,8 @@ test "placeholders fill in, escape and fail by name" {
     values.insert("resources.db.url", "p$${x}")
     assert fill("a$${resources.db.url}b", values)? == "ap$${x}b"
     assert fill("$$$${HOME}/$${resources.db.url}", values)? == "$${HOME}/p$${x}"
+    values.insert("resources.db.key2", "pa$$")
+    assert fill("$${resources.db.key2}$${resources.db.url}", values)? == "pa$$p$${x}"
     assert (try { fill("$${resources.db.key}", values)? } catch { Fault { message, .. } => message }) == "the server config doesn't set `resources.db.key`"
 }
 
@@ -93,7 +95,7 @@ test "GitHub's headers are read, and rate limits say how long to wait" {
 }
 
 test "arguments follow the Windows quoting rules" {
-    let cases: Vec<(str, str)> = [("plain", "plain"), ("", "\"\""), ("two words", "\"two words\""), ("C:\\a b\\", "\"C:\\a b\\\\\""), ("say \"hi\"", "\"say \\\"hi\\\"\""), ("a\\\"b", "\"a\\\\\\\"b\"")]
+    let cases: Vec<(str, str)> = [("plain", "plain"), ("", "\"\""), ("two words", "\"two words\""), ("C:\\a b\\", "\"C:\\a b\\\\\""), ("say \"hi\"", "\"say \\\"hi\\\"\""), ("größe", "größe"), ("a\\\"b", "\"a\\\\\\\"b\"")]
     for (arg, want) in cases { assert quote_arg(arg) == want }
 }
 

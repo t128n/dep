@@ -89,16 +89,16 @@ pub fn file_sha256(path: str) -> str needs { std.sys.Fs } fails { std.sys.IoErro
 
 pub fn text_sha256(text: str) -> str { std.enc.hex_32(std.crypto.sha256(text)) }
 
-/// Copies a folder and compares every file with its original.
-pub fn copy_tree(from: str, to: str) needs { std.sys.Fs } fails { std.sys.IoError, Fault } {
+/// Copies a folder, or compares every file in it with an earlier copy.
+pub fn copy_tree(from: str, to: str, compare: bool) needs { std.sys.Fs } fails { std.sys.IoError, Fault } {
     std.sys.Fs.make_dir_all(to)?
     for e in std.sys.Fs.list(from)? {
         let a = under(from, e.name)
         let b = under(to, e.name)
-        if e.kind is .Dir { copy_tree(a, b)?; continue }
+        if e.kind is .Dir { copy_tree(a, b, compare)?; continue }
         if !(e.kind is .File) { fail trouble("$a isn't a file or folder") }
-        let _ = std.sys.Fs.copy_file(a, b)?
-        if file_sha256(a)? != file_sha256(b)? { fail trouble("$a changed while it was copied; stop the old app and try again") }
+        if !compare { let _ = std.sys.Fs.copy_file(a, b)? }
+        else if file_sha256(a)? != file_sha256(b)? { fail trouble("$a changed while it was copied; stop the old app and try again") }
     }
 }
 

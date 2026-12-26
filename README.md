@@ -57,7 +57,7 @@ password = "secret:svc-billing" # leave out for a gMSA such as ACME\svc-billing$
 |---|---|---|
 | `winsw` | any program | nothing |
 | `nssm` | any program | `nssm.exe` in `C:\ProgramData\tagalong\bin` |
-| `native` | programs that are Windows services themselves | the app writes its own logs |
+| `native` | programs that are Windows services themselves | the app writes its own logs, and no `${resources...}` in `command` or `args`, which every user of the server can see |
 
 The recipe can't choose these, because whoever publishes a release would then choose the account. Administrator accounts are refused, but membership through nested domain groups isn't detected. Tagalong never takes over a service it didn't create. The release command always runs through WinSW, whichever manager runs the app.
 

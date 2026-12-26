@@ -83,7 +83,7 @@ fn describe(a: App) -> str needs { std.sys.Fs } fails { Fault } {
     let out = "${a.name}: nothing live"
     if s.active is .Some(l) { out = "${a.name}: ${l.version} in ${a.deployment(l.id)}, service ${service_of(a, l.id)?.name}" }
     if s.pinned is .Some(v) { out.push(", pinned to $v") }
-    if s.in_progress is .Some(op) { out.push(", ${op.target.version} in progress") }
+    if s.in_progress is .Some(op) { out.push(", ${op.target.version} in progress at ${std.json.encode(op.stage).replace("\"", "")}") }
     for r in s.rejected { out.push("\n  rejected ${r.version} at ${std.json.encode(r.stage).replace("\"", "")}: ${r.reason}") }
     "$out\n"
 }
@@ -100,6 +100,7 @@ fn command(args: Vec<str>) -> u8 needs { Machine, std.sys.Env } fails { Fault } 
     let verb = args.get_cloned(0) ?? "help"
     let first = args.get_cloned(1)
     let second = args.get_cloned(2)
+    if verb == "help" || verb == "--help" { print(USAGE); return 0 }
     if verb == "version" { print("$VERSION\n"); return 0 }
     if verb == "init" {
         act(Task { op: "secure", path: root.clone() })?

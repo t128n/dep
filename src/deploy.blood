@@ -19,7 +19,9 @@ fn reveal_any(a: App, value: Option<str>) -> Option<str> needs { std.sys.Fs, Win
 
 pub fn load_config(a: App) -> Config needs { std.sys.Fs } fails { Fault } {
     let text = read_file(a.config())?
-    parse_config(text) catch { Fault { message, .. } => fail trouble("${a.config()}: $message") }
+    let config = parse_config(text) catch { Fault { message, .. } => fail trouble("${a.config()}: $message") }
+    if std.text.lower(config.service.name ?? "") == a.release_service() { fail trouble("service.name belongs to the release command's service") }
+    config
 }
 
 /// Loads the state and first finishes what an interrupted run left behind.
@@ -53,7 +55,9 @@ fn ensure_volume(a: App, path: str, seed: Option<str>, mut state: State) -> bool
         state.volumes.push(path.clone())
         save(a.state(".json"), state)?
     }
-    if seed is .Some(from) { copy_tree(from, building) catch { std.sys.IoError { path: at, kind } => fail io(std.sys.IoError { path: at, kind }), _ => ? } }
+    if seed is .Some(from) { for compare in [false, true] {
+        copy_tree(from, building, compare) catch { std.sys.IoError { path: at, kind } => fail io(std.sys.IoError { path: at, kind }), _ => ? }
+    } }
     act(Task { op: "grant", path: building.clone(), group: a.group() })?
     std.sys.Fs.rename(building, path) catch { e => fail io(e) }
     true
@@ -94,8 +98,11 @@ fn find_program(folder: str, program: str) -> str needs { std.sys.Fs } fails { F
 /// The folder holds the service managers' own files. It's shared by all deployments, so a service
 /// is pointed at a deployment only while it's stopped.
 fn control(a: App, op: str, service: Service) -> str needs { std.sys.Fs, Windows } fails { Fault } {
-    let password = if op == "apply" { reveal_any(a, service.password)? } else { Option<str>.None }
-    let task = Task { op: op.clone(), path: under(a.folder, "service"), target: under(a.root, "bin"), group: a.group(), service: .Some(Service { password, ..service.clone() }) }
+    let needed = op == "check" || op == "apply"
+    let password = reveal_any(a, service.password) catch { e => if needed { fail e } else { Option<str>.None } }
+    // The way back must not hang on a secret that's gone: Windows still knows the account's password.
+    let op = match op { "restore" => "apply", "check-restore" => "check", _ => op.clone() }
+    let task = Task { op, path: under(a.folder, "service"), target: under(a.root, "bin"), group: a.group(), service: .Some(Service { password, ..service.clone() }) }
     Windows.run(task)?
 }
 
@@ -169,6 +176,7 @@ fn prepare(a: App, config: Config, c: Candidate, mut state: State) needs { Machi
         links: recipe.volumes.keys(), health: recipe.health.clone(), service: service.clone()
     })?
     mount(a, config, recipe, folder, mut state)?
+    preflight(a, service, state.active)?
     if recipe.release_command.is_empty() { return }
 
     // Migrations run as a one-shot service, so they never have the agent's rights. That always
@@ -186,7 +194,14 @@ fn prepare(a: App, config: Config, c: Candidate, mut state: State) needs { Machi
         let _ = control(a, "stop", once)?
         fail reject("the release command took longer than ${config.release_timeout} seconds")
     }
+    if result == "missing" { fail trouble("the release command's service disappeared") }
     if result != "done" { fail reject("the release command failed; see ${a.logs()}") }
+}
+
+/// Finds out what would stop a switch, or the way back, while everything still runs.
+fn preflight(a: App, service: Service, live: Option<Active>) needs { std.sys.Fs, Windows } fails { Fault } {
+    let _ = control(a, "check", service)?
+    if live is .Some(l) { let _ = control(a, "check-restore", service_of(a, l.id)?)? }
 }
 
 fn App.release_service(a: App) -> str { "${a.group()}-release" }
@@ -195,6 +210,8 @@ fn service_for(a: App, config: Config, folder: str, command: Vec<str>, values: M
     let s = config.service.clone()
     let program = find_program(folder, fill(command[0], values)?)?
     if s.manager == "native" && !program.starts_with(folder) { fail trouble("service.manager = \"native\" needs a program from the zip, not `$program`") }
+    // Windows shows every user the command line of a service.
+    if s.manager == "native" && (command.any { w => w.contains("$${resources.") }) { fail trouble("with service.manager = \"native\", pass `$${resources...}` in variables, not in the command") }
     let args: Vec<str> = []
     for i in 1..command.len() { args.push(quote_arg(fill(command[i], values)?)) }
     Service {
@@ -208,7 +225,7 @@ fn service_of(a: App, id: u64) -> Service needs { std.sys.Fs } fails { Fault } {
 /// Removes the service of a deployment that's no longer live, unless the live one uses it too.
 fn retire(a: App, id: u64, live: Option<Active>) needs { Machine } fails { Fault } {
     let old = service_of(a, id)?
-    if live is .Some(l) { if service_of(a, l.id)?.name == old.name { return } }
+    if live is .Some(l) { if std.text.lower(service_of(a, l.id)?.name) == std.text.lower(old.name) { return } }
     for op in ["stop", "remove"] { let _ = control(a, op, old)? }
 }
 
@@ -270,7 +287,7 @@ fn restore(a: App, op: Operation) needs { Machine } fails { Fault } {
         say(a, "restoring ${p.version} from deployment ${p.id}")
         // The two may have different services, and both must be down before either starts.
         let _ = control(a, "stop", service_of(a, op.target.id)?)?
-        for step in ["stop", "apply", "start"] { let _ = control(a, step, service_of(a, p.id)?)? }
+        for step in ["stop", "restore", "start"] { let _ = control(a, step, service_of(a, p.id)?)? }
     }
     retire(a, op.target.id, op.previous)?
 }
@@ -318,6 +335,7 @@ fn deploy(a: App, config: Config, c: Candidate, pin: Option<str>, mut state: Sta
         say(a, "stopped: $message")
         if release { if state.in_progress is .Some(op) {
             state.rejected.push(Rejected { version: c.version.clone(), digest: c.asset.digest.clone(), stage: op.stage, reason: message.clone() })
+            save(a.state(".json"), state)?
         } }
         recover(a, mut state)?
         if !release { fail trouble(message) }
@@ -367,6 +385,7 @@ pub fn rollback(a: App, wanted: Option<u64>) -> Outcome needs { Machine } fails 
     let fitting = state.history.filter { h => if wanted is .Some(id) { h.id == id && id != active.id } else { h.id < active.id } }
     if fitting.is_empty() { fail trouble("there's no such earlier deployment on this server") }
     let target = fitting[fitting.len() - 1].clone()
+    preflight(a, service_of(a, target.id)?, state.active)?
     state.in_progress = .Some(Operation { pin: .Some(target.version.clone()), target, previous: .Some(active), stage: .ApplicationStop, creates: false })
     go_live(a, config, mut state) catch { Fault { message, .. } => {
         say(a, "stopped: $message")
@@ -377,8 +396,8 @@ pub fn rollback(a: App, wanted: Option<u64>) -> Outcome needs { Machine } fails 
 
 pub fn set_pin(a: App, pinned: bool) -> Outcome needs { Machine } fails { Fault } {
     let state = open(a)?
-    let active = state.active.clone() ?? fail trouble("nothing is deployed yet")
-    state.pinned = if pinned { .Some(active.version) } else { .None }
+    state.pinned = .None
+    if pinned { state.pinned = .Some((state.active.clone() ?? fail trouble("nothing is deployed yet")).version) }
     save(a.state(".json"), state)?
     .Idle
 }

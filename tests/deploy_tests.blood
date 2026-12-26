@@ -2,8 +2,9 @@ namespace tagalong
 
 test "a release goes live with its volume, secret and migration" {
     provide { std.sys.Host } { assert play("""
-        publish 0.1.0 200 uploads/seed.txt
+        publish 0.1.0 200 uploads/seed.txt docs/größe.txt
         poll => live 0.1.0
+        file apps/billing/deployments/1/docs/größe.txt = from
         app 0.1.0
         file apps/billing/data/uploads/seed.txt = from
         poll => idle
@@ -279,19 +280,97 @@ test "changing the manager, name and account moves the service, and rollback mov
             poll => live
             config service.manager = "$manager"; service.name = "Billing"; service.account = 'ACME\\svc'; service.password = "secret:account"
             write home/secrets/account sealed:hunter2
+            write home/bin/nssm.exe x
             publish 0.2.0 200
             poll => live 0.2.0
-            file sim/Billing.json = {
+            file sim/billing.json = {
             lacks home/state/billing.2.json hunter2
             no sim/tagalong-billing.state
-            file sim/Billing.state = running
+            file sim/billing.state = running
             rollback => live 0.1.0
             app 0.1.0
-            no sim/Billing.state
+            no sim/billing.state
             publish 0.3.0 500
             deploy 0.3.0 => failed
             app 0.1.0
-            no sim/Billing.state
+            no sim/billing.state
             """) }
     }
+}
+
+test "configuration mistakes never touch the live app, or anyone else's service" {
+    for (config, want) in [
+        ("service.name = \"Spooler\"", "error: service Spooler already exists")
+        ("service.manager = \"nssm\"", "error: nssm.exe is missing")
+        ("service.account = \"x\"; service.password = \"secret:none\"", "error: secret `none` doesn't exist")
+        ("service.name = \"Tagalong-billing-release\"", "error")
+    ] {
+        provide { std.sys.Host } { assert play("""
+            publish 0.1.0 200
+            poll => live
+            write sim/spooler.state running
+            write sim/starts none
+            config $config
+            publish 0.2.0 200
+            poll => $want
+            app 0.1.0
+            file sim/starts = none
+            file sim/spooler.state = running
+            """) }
+    }
+}
+
+test "a rename that only changes case keeps the service" {
+    provide { std.sys.Host } { assert play("""
+        publish 0.1.0 200
+        poll => live
+        config service.name = "Tagalong-Billing"
+        publish 0.2.0 200
+        poll => live 0.2.0
+        app 0.2.0
+        """) }
+}
+
+test "the old version comes back even when its password is gone" {
+    provide { std.sys.Host } { assert play("""
+        config service.account = "x"; service.password = "secret:account"
+        write home/secrets/account sealed:hunter2
+        publish 0.1.0 200
+        poll => live
+        publish 0.2.0 200
+        fail cut state 2
+        poll => error
+        reboot
+        remove home/secrets/account
+        withdraw 0.2.0
+        poll => idle
+        app 0.1.0
+        """) }
+}
+
+test "a rejection is remembered even when cleaning up fails" {
+    provide { std.sys.Host } { assert play("""
+        publish 0.1.0 200 release-fails
+        fail glitch stop 2
+        poll => error: glitch at stop
+        poll => idle
+        """) }
+}
+
+test "a release command that disappears is tried again" {
+    provide { std.sys.Host } { assert play("""
+        publish 0.1.0 200 release-vanishes
+        poll => error: the release command's service disappeared
+        poll => error
+        """) }
+}
+
+test "native services keep secrets off the command line" {
+    provide { std.sys.Host } { assert play("""
+        config service.manager = "native"
+        publish 0.1.0 200 secret-in-command
+        poll => error: with service.manager = "native"
+        config service.manager = "winsw"
+        deploy => live 0.1.0
+        """) }
 }
