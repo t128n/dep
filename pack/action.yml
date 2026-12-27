@@ -1,4 +1,4 @@
-name: Pack for Tagalong
+name: Pack for dep
 description: Builds a Go, npm or mise repository and zips it with its score.yaml.
 inputs:
   app: { description: The app's name, required: true }

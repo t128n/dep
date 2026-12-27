@@ -1,4 +1,4 @@
-# Publish releases for Tagalong
+# Publish releases for dep
 
 The shared workflow builds a Go or npm repository on Windows, zips it with a recipe and publishes the release. First allow its use here: **Settings → Actions → General → Access → Accessible from repositories owned by the user**.
 

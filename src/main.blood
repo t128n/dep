@@ -1,162 +1,214 @@
-namespace tagalong
+namespace dep
 
-const VERSION: str = "0.2.0"
+const VERSION: str = "0.3.0"
+const LOG_LINES: u64 = 50
 
-const USAGE: str = """
-Tagalong deploys tagged GitHub releases to this Windows server.
-
-  tagalong init                          create and lock down the folders
-  tagalong run [seconds]                 poll every app until stopped (default 60)
-  tagalong poll [app]                    poll once
-  tagalong status [app]                  show what's live
-  tagalong deploy <app> [version]        deploy the newest release, or pin a version
-  tagalong rollback <app> [deployment]   go back to an earlier deployment and pin it
-  tagalong pin <app> | unpin <app>       stop or resume automatic deploys
-  tagalong logs <app>                    show the last 50 lines of the deploy log
-  tagalong secret set <name>             encrypt a secret read from stdin
-  tagalong import <app> <volume> <dir>   create a volume from existing data
-  tagalong check <score.yaml>            validate a recipe
-  tagalong version
-
-"""
-
-fn app_names(root: str) -> Vec<str> needs { std.sys.Fs } fails { Fault } {
-    let out: Vec<str> = []
-    for e in list(under(root, "apps"))? {
-        let name = std.text.strip_suffix(e.name, ".toml") catch { _ => continue }
-        if valid_name(name) { out.push(name) }
+@derive(cli.Command)
+@cli.Command(name: "dep", about: "Deploys tagged GitHub releases to this Windows server.")
+pub enum Command {
+    @cli.Command(help: "Create and lock down dep's folders")
+    Init
+    @cli.Command(help: "Poll every app until stopped")
+    Run {
+        @cli.Command(positional: true, default: "60", help: "Seconds between polls")
+        seconds: u64
     }
-    out.sort()
-    out
+    @cli.Command(help: "Poll once")
+    Poll {
+        @cli.Command(positional: true, help: "Defaults to every app")
+        app: Option<str>
+    }
+    @cli.Command(help: "Show what's live")
+    Status {
+        @cli.Command(positional: true, help: "Defaults to every app")
+        app: Option<str>
+    }
+    @cli.Command(help: "Deploy the newest release, or a version, which pins it")
+    Deploy {
+        @cli.Command(positional: true)
+        app: str
+        @cli.Command(positional: true, help: "Defaults to the newest stable one")
+        version: Option<str>
+    }
+    @cli.Command(help: "Go back to an earlier deployment and pin it")
+    Rollback {
+        @cli.Command(positional: true)
+        app: str
+        @cli.Command(positional: true, help: "Defaults to the one before the live one")
+        deployment: Option<u64>
+    }
+    @cli.Command(help: "Stop automatic deploys")
+    Pin {
+        @cli.Command(positional: true)
+        app: str
+    }
+    @cli.Command(help: "Resume automatic deploys")
+    Unpin {
+        @cli.Command(positional: true)
+        app: str
+    }
+    @cli.Command(help: "Show the last lines of the deploy log")
+    Logs {
+        @cli.Command(positional: true)
+        app: str
+    }
+    @cli.Command(help: "Manage secrets")
+    Secret { action: SecretCommand }
+    @cli.Command(help: "Create a volume from existing data")
+    Import {
+        @cli.Command(positional: true)
+        app: str
+        @cli.Command(positional: true)
+        volume: str
+        @cli.Command(positional: true)
+        folder: str
+    }
+    @cli.Command(help: "Validate a score.yaml")
+    Check {
+        @cli.Command(positional: true)
+        file: str
+    }
 }
 
-fn print(text: str) needs { std.sys.Stdio } { let _ = try std.sys.Stdio.write_out(text) }
+@derive(cli.Command)
+pub enum SecretCommand {
+    @cli.Command(help: "Encrypt a secret read from stdin")
+    Set {
+        @cli.Command(positional: true)
+        name: str
+    }
+}
 
-/// Does something to an app while no other tagalong process can.
-fn locked<E>(a: App, work: || -> Outcome fails E) -> Outcome needs { std.sys.Fs } fails { Fault, E } {
-    std.sys.Fs.with_lock(a.state(".lock"), .ExclusiveNonBlocking) { work()? } catch {
-        std.sys.IoError { path, kind } => fail io(std.sys.IoError { path, kind })
+pub fn main() -> u8 needs { Machine, std.sys.Env } {
+    let command = cli.try_parse_env_as<Command>("dep", VERSION) catch { usage => return cli.report(move usage) }
+    execute(command) catch { e => {
+        std.sys.Stdio.eprintln("dep: ${e.message()}")
+        1
+    } }
+}
+
+fn print(text: str) needs { std.sys.Stdio } fails { Error } {
+    std.sys.Stdio.write_out(text) catch { e => fail Error.from_io(e) }
+}
+
+fn execute(command: Command) -> u8 needs { Machine, std.sys.Env } fails { Error } {
+    match command {
+        .Init => { init()?; 0 }
+        .Run { seconds } => { run(seconds)?; 0 }
+        .Poll { app } => {
+            let code: u8 = 0
+            for a in selected(app)? { code = std.num.max(code, exit_code(a, try locked<Error>(a) { mut s => s.poll()? })) }
+            code
+        }
+        .Status { app } => {
+            let code: u8 = 0
+            for a in selected(app)? {
+                print(a.describe() catch { e => {
+                    code = 1
+                    "${a.name}: ${e.message()}\n"
+                } })?
+            }
+            code
+        }
+        .Deploy { app, version } => { let a = App.find(app)?; exit_code(a, try locked<Error>(a) { mut s => s.deploy_version(version)? }) }
+        .Rollback { app, deployment } => { let a = App.find(app)?; exit_code(a, try locked<Error>(a) { mut s => s.rollback(deployment)? }) }
+        .Pin { app } => { let a = App.find(app)?; exit_code(a, try locked<Error>(a) { mut s => s.pin()? }) }
+        .Unpin { app } => { let a = App.find(app)?; exit_code(a, try locked<Error>(a) { mut s => s.unpin()? }) }
+        .Import { app, volume, folder } => { let a = App.find(app)?; exit_code(a, try locked<Error>(a) { mut s => s.import_volume(volume, folder)? }) }
+        .Logs { app } => {
+            let lines = read_file(App.find(app)?.log_file())?.lines()
+            let from = lines.len() - std.num.min(lines.len(), LOG_LINES)
+            print("${std.text.join(lines.slice(from, lines.len()), "\n")}\n")?
+            0
+        }
+        .Secret { action: .Set { name } } => { set_secret(name)?; 0 }
+        .Check { file } => {
+            let _ = Recipe.parse(read_file(file)?) catch { e => fail .Server("$file: ${e.message()}") }
+            print("$file is valid\n")?
+            0
+        }
+    }
+}
+
+fn init() needs { Machine, std.sys.Env } fails { Error } {
+    Windows.secure(home(), .None)?
+    for folder in ["apps", "bin", "logs", "secrets", "state"] { make_folder(under(home(), folder))? }
+    if !exists(apps_folder())? { Windows.secure(apps_folder(), .None)? }
+}
+
+fn set_secret(name: str) needs { Machine, std.sys.Env } fails { Error } {
+    let input = std.bytes.Bytes.new()
+    while (std.sys.Stdio.read_in(mut input) catch { e => fail Error.from_io(e) }) > 0 {}
+    let text = input.to_str() catch { std.Malformed { .. } => fail .Server("stdin isn't UTF-8 text") }
+    let value = text.trim_matches("\u{feff}\r\n")
+    if !is_valid_name(name) || value.is_empty() { fail .Server("a secret needs a value, and a name of a-z, 0-9 and `-`") }
+    save_file(under(home(), "secrets/$name"), Windows.encrypt(value)?)?
+}
+
+fn selected(name: Option<str>) -> Vec<App> needs { std.sys.Env, std.sys.Fs } fails { Error } {
+    if name is .Some(n) { [App.find(n)?] } else { App.all()? }
+}
+
+fn locked<E>(a: App, work: (mut Session) -> Outcome fails E) -> Outcome needs { Machine } fails { Error, E } {
+    std.sys.Fs.with_lock(a.lock_file(), .ExclusiveNonBlocking) {
+        let s = Session.open(a)?
+        work(mut s)?
+    } catch {
+        std.sys.IoError { path, kind } => fail Error.from_io(std.sys.IoError { path, kind })
         _ => ?
     }
 }
 
-/// The exit code of a command on an app, after reporting how it failed.
-fn exit_code(a: App, result: Result<Outcome, Fault>) -> u8 needs { Machine } {
+fn exit_code(a: App, result: Result<Outcome, Error>) -> u8 needs { Machine } {
     match result {
-        .Ok(outcome) => if outcome is .Failed { .. } { 1 } else { 0 },
-        .Err(e) => { say(a, "error: ${e.message}"); 1 }
+        .Ok(.Idle) | .Ok(.Live { .. }) => 0
+        .Ok(.Failed { .. }) => 1
+        .Err(e) => {
+            a.say("error: ${e.message()}")
+            1
+        }
     }
 }
 
-/// Minutes grow 1, 2, 4, 8 and stop at 15, so a broken app or a rate limit isn't hammered.
+fn App.describe(a: App) -> str needs { std.sys.Fs } fails { Error } {
+    let state = State.load(a.state_file())?
+    let out = "${a.name}: nothing live"
+    if state.live is .Some(d) { out = "${a.name}: ${d.version} in ${a.deployment_folder(d.id)}, service ${a.record(d.id)?.service.name}" }
+    if state.pinned is .Some(version) { out.push(", pinned to $version") }
+    if state.in_progress is .Some(op) { out.push(", ${op.target.version} in progress at ${op.stage.name()}") }
+    for r in state.rejected { out.push("\n  rejected ${r.version} at ${r.stage.name()}: ${r.reason}") }
+    "$out\n"
+}
+
+@derive(Copy)
+struct Backoff { failures: u64 = 0, until: u64 = 0 }
+
 pub fn backoff_seconds(failures: u64) -> u64 {
     if failures == 0 { 0 } else { 60 * std.num.min(15, 1 << std.num.min(failures - 1, 4)) }
 }
 
-@derive(Copy)
-struct Backoff { failures: u64, until: u64 }
-
-fn run(root: str, folder: str, every: u64) needs { Machine } {
-    let held: Map<str, Backoff> = Map.new()
-    print("tagalong $VERSION polling every $every seconds\n")
+fn run(seconds: u64) needs { Machine, std.sys.Env } fails { Error } {
+    if seconds < 10 || seconds > ONE_DAY { fail .Server("the interval must be 10 to $ONE_DAY seconds") }
+    let _ = (try print("dep $VERSION polling every $seconds seconds\n")).ok()
+    let backoffs: Map<str, Backoff> = Map.new()
     while true {
-        let names = app_names(root) catch { Fault { message, .. } => {
-            print("$message\n")
+        let apps = App.all() catch { e => {
+            std.sys.Stdio.eprintln("dep: ${e.message()}")
             []
         } }
-        for name in names {
-            let b = held.lookup(name) ?? Backoff { failures: 0, until: 0 }
-            if std.sys.Clock.now() < b.until { continue }
-            let a = App { name: name.clone(), root: root.clone(), folder: under(folder, name) }
-            let failures = if exit_code(a, try locked<Fault>(a) { tick(a)? }) == 0 { 0 } else { b.failures + 1 }
-            // An app that's down mid-switch can't wait for the backoff.
-            let down = failures > 0 && (try { !(load<State>(a.state(".json"))?.in_progress is .None) } catch { _ => false })
-            let wait = if down { 10 } else { backoff_seconds(failures) }
-            held.insert(name.clone(), Backoff { failures, until: std.sys.Clock.now() + wait * SECOND })
+        for a in apps {
+            let backoff = backoffs.get_cloned(a.name) ?? Backoff {}
+            if std.sys.Clock.now() < backoff.until { continue }
+            let code = exit_code(a, try locked<Error>(a) { mut s => s.poll()? })
+            let failures = if code == 0 { 0 } else { backoff.failures + 1 }
+            let pause = if code != 0 && a.is_mid_operation() { 10 } else { backoff_seconds(failures) }
+            backoffs.insert(a.name.clone(), Backoff { failures, until: std.sys.Clock.now() + pause * NANOSECONDS })
         }
-        std.sys.Clock.sleep(std.time.seconds(every.to_i64()))
+        std.sys.Clock.sleep(std.time.seconds(seconds.to_i64()))
     }
 }
 
-fn describe(a: App) -> str needs { std.sys.Fs } fails { Fault } {
-    let s = if exists(a.state(".json"))? { load<State>(a.state(".json"))? } else { State {} }
-    let out = "${a.name}: nothing live"
-    if s.active is .Some(l) { out = "${a.name}: ${l.version} in ${a.deployment(l.id)}, service ${service_of(a, l.id)?.name}" }
-    if s.pinned is .Some(v) { out.push(", pinned to $v") }
-    if s.in_progress is .Some(op) { out.push(", ${op.target.version} in progress at ${std.json.encode(op.stage).replace("\"", "")}") }
-    for r in s.rejected { out.push("\n  rejected ${r.version} at ${std.json.encode(r.stage).replace("\"", "")}: ${r.reason}") }
-    "$out\n"
-}
-
-fn read_stdin() -> str needs { std.sys.Stdio } fails { Fault } {
-    let buffer = std.bytes.Bytes.new()
-    while (std.sys.Stdio.read_in(mut buffer) catch { e => fail io(e) }) > 0 {}
-    // PowerShell pipes add a byte order mark or a line ending that nobody typed.
-    (buffer.to_str() catch { _ => fail trouble("stdin isn't UTF-8 text") }).trim_matches("\u{feff}\r\n")
-}
-
-fn command(args: Vec<str>) -> u8 needs { Machine, std.sys.Env } fails { Fault } {
-    let root = home()
-    let verb = args.get_cloned(0) ?? "help"
-    let first = args.get_cloned(1)
-    let second = args.get_cloned(2)
-    if verb == "help" || verb == "--help" { print(USAGE); return 0 }
-    if verb == "version" { print("$VERSION\n"); return 0 }
-    if verb == "init" {
-        act(Task { op: "secure", path: root.clone() })?
-        for d in ["apps", "bin", "logs", "secrets", "state"] { make_dir(under(root, d))? }
-        // Each app's folder gets its own rules; an existing parent may hold other things.
-        if !exists(apps())? { act(Task { op: "secure", path: apps() })? }
-        return 0
-    }
-    if verb == "run" {
-        let every = std.num.parse_u64(first ?? "60") catch { _ => 0 }
-        if every < 10 || every > 86400 { fail trouble("the interval must be 10 to 86400 seconds") }
-        run(root, apps(), every)
-    }
-    if (verb == "poll" || verb == "status") && first is .None {
-        let code: u8 = 0
-        for name in app_names(root)? { code = std.num.max(code, command([verb.clone(), name.clone()])?) }
-        return code
-    }
-    let target = first ?? { print(USAGE); return 2 }
-    if verb == "check" {
-        parse_recipe(read_file(target)?) catch { Fault { message, .. } => fail trouble("$target: $message") }
-        print("$target is valid\n")
-        return 0
-    }
-    if verb == "secret" && target == "set" {
-        let name = second ?? ""
-        let value = read_stdin()?
-        if !valid_name(name) || value.is_empty() { fail trouble("a secret needs a value, and a name of a-z, 0-9 and `-`") }
-        save_file(under(root, "secrets/$name"), encrypt(value)?)?
-        return 0
-    }
-    let a = App { name: target.clone(), root, folder: under(apps(), target) }
-    if !valid_name(target) || !exists(a.config())? { fail trouble("there's no app `$target`; add ${a.config()}") }
-    if verb == "status" { print(describe(a)?); return 0 }
-    if verb == "logs" {
-        let lines = read_file(a.log())?.lines()
-        print("${std.text.join(lines.slice(lines.len() - std.num.min(lines.len(), 50), lines.len()), "\n")}\n")
-        return 0
-    }
-    if verb == "poll" { return exit_code(a, try locked<Fault>(a) { tick(a)? }) }
-    if verb == "deploy" { return exit_code(a, try locked<Fault>(a) { deploy_now(a, second)? }) }
-    if verb == "pin" || verb == "unpin" { return exit_code(a, try locked<Fault>(a) { set_pin(a, verb == "pin")? }) }
-    if verb == "rollback" {
-        let id: Option<u64> = if second is .Some(text) { .Some(std.num.parse_u64(text) catch { _ => fail trouble("`$text` isn't a deployment number") }) } else { .None }
-        return exit_code(a, try locked<Fault>(a) { rollback(a, id)? })
-    }
-    if verb == "import" { if args.get_cloned(3) is .Some(from) { return exit_code(a, try locked<Fault>(a) { import_volume(a, second ?? "", from)? }) } }
-    print(USAGE)
-    2
-}
-
-pub fn main() -> u8 {
-    provide { std.sys.Host, Curl, PowerShell } {
-        try { command(std.os.args())? } catch { Fault { message, .. } => {
-            std.sys.Stdio.eprintln("tagalong: $message")
-            1
-        } }
-    }
+fn App.is_mid_operation(a: App) -> bool needs { std.sys.Fs } {
+    let state = (try State.load(a.state_file())).ok() ?? return false
+    state.in_progress.is_some()
 }

@@ -1,0 +1,22 @@
+namespace dep
+
+pub const NANOSECONDS: u64 = 1_000_000_000
+
+pub fn system_file(path: str) -> str needs { std.sys.Env } {
+    under(std.sys.Env.var("SystemRoot") ?? "C:\\Windows", "System32/$path")
+}
+
+pub fn run_program(program: str, args: Vec<str>, input: str, timeout_seconds: u64) -> str needs { std.sys.Process } fails { Error } {
+    let command = std.sys.command(program)
+    for arg in args { std.sys.arg(mut command, arg) }
+    std.sys.timeout(mut command, timeout_seconds * NANOSECONDS)
+    let output = try {
+        let child = std.sys.spawn_io(command, std.sys.SpawnOptions.piped())?
+        let _ = (try child.write_all(input)).ok()
+        child.close_stdin()
+        child.close()?
+    } catch { std.sys.IoError { kind, .. } => fail .Server("can't run $program: $kind") }
+    if output.timed_out { fail .Server("$program took longer than $timeout_seconds seconds") }
+    if output.status != (std.sys.Exit.Code { code: 0 }) { fail .Server(output.stderr.trim()) }
+    output.stdout
+}

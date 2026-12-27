@@ -1,7 +1,7 @@
-namespace tagalong
+namespace dep
 
-fn config_fault(text: str) -> str { try { let _ = parse_config(text)?; "fine" } catch { Fault { message, .. } => message } }
-fn recipe_fault(text: str) -> str { try { let _ = parse_recipe(text)?; "fine" } catch { Fault { message, .. } => message } }
+fn config_problem(text: str) -> str { try { let _ = Config.parse(text)?; "fine" } catch { e => e.message() } }
+fn recipe_problem(text: str) -> str { try { let _ = Recipe.parse(text)?; "fine" } catch { e => e.message() } }
 
 const REPO: str = "repo = 'acme/billing'\nasset = 'billing_{version}.zip'\n"
 
@@ -9,20 +9,20 @@ test "config mistakes are named" {
     let cases: Vec<(str, str)> = [
         ("", "fine")
         ("host = 'acme.ghe.com'\n[resources.db]\nurl = 'x'\n[service]\nmanager = 'native'\naccount = 'ACME\\svc$'", "fine")
-        ("kep = 3", "unknown setting `kep`")
-        ("[service]\nuser = 'x'", "service.user isn't supported by Tagalong")
-        ("keep = 'three'", "`keep` is missing or isn't u64")
+        ("kep = 3", "`kep` isn't a setting dep knows")
+        ("[service]\nuser = 'x'", "`user` isn't a setting dep knows")
+        ("keep = 'three'", "`keep` is missing or isn't a whole number")
         ("keep = 0", "`keep` must be at least 1")
         ("tag = 'latest'", "`tag` must contain {version} once")
         ("host = 'evil.com/x'", "`host` must be a host name such as acme.ghe.com")
-        ("service.manager = 'systemd'", "service.manager must be winsw, nssm or native")
+        ("service.manager = 'systemd'", "`manager` is missing or isn't winsw, nssm or native")
         ("service.name = \"x' or 1\"", "service.name may hold letters, digits, `-`, `_` and `.`")
         ("service.password = 'x'", "service.password needs service.account")
     ]
-    for (extra, want) in cases { assert config_fault("$REPO$extra") == want }
-    assert config_fault("asset = 'a'") == "`repo` is missing or isn't text"
-    for repo in ["billing", "../x", "a/b/c", "a b/c"] { assert config_fault("asset = 'a'\nrepo = '$repo'") == "`repo` must look like owner/name" }
-    for name in ["", "..", "a/b", "A", "-a"] { assert !valid_name(name) }
+    for (extra, want) in cases { assert config_problem("$REPO$extra") == want }
+    assert config_problem("asset = 'a'") == "`repo` is missing or isn't text"
+    for repo in ["billing", "../x", "a/b/c", "a b/c"] { assert config_problem("asset = 'a'\nrepo = '$repo'") == "`repo` must look like owner/name" }
+    for name in ["", "..", "a/b", "A", "-a"] { assert !is_valid_name(name) }
 }
 
 fn recipe(container: str, rest: str) -> str {
@@ -33,23 +33,23 @@ test "the recipe refuses what it can't honour" {
     let two = "resources: {a: {type: volume}, b: {type: volume}}"
     let cases: Vec<(str, str, str)> = [
         ("", "", "fine")
-        ("livenessProbe: {}", "", "containers.app.livenessProbe isn't supported by Tagalong")
-        ("resources: {limits: {cpu: '1'}}", "", "containers.app.resources isn't supported by Tagalong")
+        ("livenessProbe: {}", "", "`livenessProbe` isn't a setting dep knows")
+        ("resources: {limits: {cpu: '1'}}", "", "`resources` isn't a setting dep knows")
         ("variables: {PORT: 8080}", "", "the variable PORT must be text; put it in quotes")
         ("readinessProbe: {httpGet: {path: health, port: 80}}", "", "readinessProbe.httpGet needs a path like /health and a port, over HTTP")
         ("volumes: {Up: {source: '$${resources.a}'}, up/x: {source: '$${resources.b}'}}", "$two", "volumes `Up` and `up/x` overlap")
         ("volumes: {x: {source: '$${resources.a}'}, y: {source: '$${resources.a}'}}", "$two", "resource `a` is mounted twice")
         ("volumes: {x: {source: '$${resources.z}'}}", "$two", "volumes.x.source must be $${resources.NAME}, with NAME under `resources`")
         ("volumes: {../x: {source: '$${resources.a}'}}", "$two", "`../x` isn't a safe relative path")
-        ("", "extra: 1", "unknown setting `extra`")
+        ("", "extra: 1", "`extra` isn't a setting dep knows")
     ]
-    for (container, rest, want) in cases { assert recipe_fault(recipe(container, rest)) == want }
-    assert recipe_fault(recipe("", "").replace("'.'", "nginx")).starts_with("image must be")
+    for (container, rest, want) in cases { assert recipe_problem(recipe(container, rest)) == want }
+    assert recipe_problem(recipe("", "").replace("'.'", "nginx")).starts_with("image must be")
 }
 
 test "a command splits at spaces outside quotes" {
     let cases: Vec<(str, str)> = [("migrate.exe \tup", "migrate.exe|up"), ("a \"two words\" --x=\"y z\" \"\"", "a|two words|--x=y z|"), ("", "")]
-    for (line, want) in cases { assert std.text.join(words(line)?, "|") == want }
+    for (line, want) in cases { assert std.text.join(split_command(line)?, "|") == want }
 }
 
 test "placeholders fill in, escape and fail by name" {
@@ -59,15 +59,15 @@ test "placeholders fill in, escape and fail by name" {
     assert fill("$$$${HOME}/$${resources.db.url}", values)? == "$${HOME}/p$${x}"
     values.insert("resources.db.key2", "pa$$")
     assert fill("$${resources.db.key2}$${resources.db.url}", values)? == "pa$$p$${x}"
-    assert (try { fill("$${resources.db.key}", values)? } catch { Fault { message, .. } => message }) == "the server config doesn't set `resources.db.key`"
+    assert (try { fill("$${resources.db.key}", values)? } catch { e => e.message() }) == "the server config doesn't set `resources.db.key`"
 }
 
 fn release(tag: str, prerelease: bool, digest: str) -> Release {
-    Release { tag_name: tag.clone(), prerelease, assets: [Asset { name: "billing_${tag.replace("v", "")}.zip", url: "u", state: "uploaded", digest: .Some(digest.clone()) }] }
+    Release { tag_name: tag.clone(), prerelease, assets: [Release.Asset { name: "billing_${tag.replace("v", "")}.zip", url: "u", state: "uploaded", digest: .Some(digest.clone()) }] }
 }
 
-fn planned(releases: Vec<Release>, state: State) -> str fails { Fault } {
-    match plan(releases, parse_config(REPO)?, state) { .Some(c) => c.version, .None => "nothing" }
+fn planned_version(releases: Vec<Release>, state: State) -> str fails { Error } {
+    match planned(releases, Config.parse(REPO)?, state, "s") { .Some(c) => c.version.to_str(), .None => "nothing" }
 }
 
 test "the newest stable release that's complete and hasn't failed is planned" {
@@ -77,26 +77,26 @@ test "the newest stable release that's complete and hasn't failed is planned" {
         release("v0.2.0", false, "a"), release("v0.10.0", false, "b"), release("v0.11.0", true, "c"), release("v0.12.0-rc.1", false, "d")
         Release { draft: true, ..release("v0.13.0", false, "e") }, release("api@0.14.0", false, "f"), release("nightly", false, "g"), waiting
     ]
-    assert planned(all, State {})? == "0.10.0"
-    for version in ["0.10.0", "0.11.0", "1.0.0"] { assert planned(all, State { active: .Some(Active { id: 1, version: version.clone() }) })? == "nothing" }
-    let failed = Rejected { version: "0.10.0", digest: .Some("b"), stage: .Install, reason: "" }
-    assert planned(all, State { rejected: [failed.clone()] })? == "0.2.0"
-    assert planned(all, State { rejected: [Rejected { digest: .Some("old build"), ..failed }] })? == "0.10.0"
-    assert planned(all, State { pinned: .Some("0.2.0") })? == "nothing"
-    let named = find(all, parse_config(REPO)?, .Some("0.12.0-rc.1"), []) ?? fail trouble("not found")
-    assert named.tag == "v0.12.0-rc.1"
+    assert planned_version(all, State {})? == "0.10.0"
+    for version in ["0.10.0", "0.11.0", "1.0.0"] { assert planned_version(all, State { live: .Some(Deployment.Ref { id: 1, version: version.clone() }) })? == "nothing" }
+    let failed = Rejection { version: "0.10.0", digest: .Some("b"), stage: .Install, reason: "", settings: "s" }
+    assert planned_version(all, State { rejected: [failed.clone()] })? == "0.2.0"
+    assert planned_version(all, State { rejected: [Rejection { digest: .Some("old build"), ..failed.clone() }] })? == "0.10.0"
+    assert planned_version(all, State { rejected: [Rejection { settings: "old settings", ..failed }] })? == "0.10.0"
+    let tag = if requested(all, Config.parse(REPO)?, .Some("0.12.0-rc.1")) is .Some(c) { c.tag.clone() } else { "none" }
+    assert tag == "v0.12.0-rc.1"
 }
 
 test "GitHub's headers are read, and rate limits say how long to wait" {
-    let r = parse_reply("HTTP/2 200\r\nETag: W/\"abc\"\r\n\r\n[1]\r\n\r\n2", 0)?
-    assert r.status == 200 && r.etag == "W/\"abc\"" && r.body == "[1]\r\n\r\n2" && r.wait == ""
-    assert parse_reply("HTTP/2 403\r\nx-ratelimit-remaining: 0\r\nx-ratelimit-reset: 1100\r\n\r\n", 1000)?.wait == "100"
-    assert parse_reply("HTTP/2 429\r\nretry-after: 30\r\n\r\n", 1000)?.wait == "30"
+    let r = Reply.parse("HTTP/2 200\r\nETag: W/\"abc\"\r\n\r\n[1]\r\n\r\n2", 0)?
+    assert r.status == 200 && r.etag == .Some("W/\"abc\"") && r.body == "[1]\r\n\r\n2" && r.wait is .None
+    assert Reply.parse("HTTP/2 403\r\nx-ratelimit-remaining: 0\r\nx-ratelimit-reset: 1100\r\n\r\n", 1000)?.wait == .Some(100)
+    assert Reply.parse("HTTP/2 429\r\nretry-after: 30\r\n\r\n", 1000)?.wait == .Some(30)
 }
 
 test "arguments follow the Windows quoting rules" {
     let cases: Vec<(str, str)> = [("plain", "plain"), ("", "\"\""), ("two words", "\"two words\""), ("C:\\a b\\", "\"C:\\a b\\\\\""), ("say \"hi\"", "\"say \\\"hi\\\"\""), ("größe", "größe"), ("a\\\"b", "\"a\\\\\\\"b\"")]
-    for (arg, want) in cases { assert quote_arg(arg) == want }
+    for (arg, want) in cases { assert std.sys.win_quote_arg(arg) == want }
 }
 
 test "failing apps are polled less and less, up to 15 minutes" {

@@ -1,4 +1,3 @@
-// A stand-in for GitHub Enterprise: a release API on localhost and asset storage on another host.
 import { createHash } from 'node:crypto'
 import { createServer } from 'node:https'
 import { appendFileSync, readFileSync, readdirSync } from 'node:fs'

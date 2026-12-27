@@ -2,7 +2,7 @@ apiVersion: score.dev/v1b1
 metadata:
   name: demo
   annotations:
-    tagalong/release-command: ./demo.exe migrate
+    dep/release-command: ./demo.exe migrate
 containers:
   app:
     image: "."

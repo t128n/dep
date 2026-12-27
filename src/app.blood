@@ -1,0 +1,72 @@
+namespace dep
+
+pub struct App { pub name: str, pub home: str, pub folder: str }
+
+pub fn home() -> str needs { std.sys.Env } { std.sys.Env.var("DEP_HOME") ?? "C:\\ProgramData\\dep" }
+pub fn apps_folder() -> str needs { std.sys.Env } { std.sys.Env.var("DEP_APPS") ?? "C:\\apps" }
+
+pub fn App.find(name: str) -> App needs { std.sys.Env, std.sys.Fs } fails { Error } {
+    let app = App { name: name.clone(), home: home(), folder: under(apps_folder(), name) }
+    if !is_valid_name(name) || !exists(app.config_file())? { fail .Server("there's no app `$name`; add ${app.config_file()}") }
+    app
+}
+
+pub fn App.all() -> Vec<App> needs { std.sys.Env, std.sys.Fs } fails { Error } {
+    let names: Vec<str> = []
+    for entry in list(under(home(), "apps"))? {
+        let name = std.text.strip_suffix(entry.name, ".toml") catch { NotFound {} => continue }
+        if is_valid_name(name) { names.push(name) }
+    }
+    names.sort()
+    [App { name: name.clone(), home: home(), folder: under(apps_folder(), name) } for name in names]
+}
+
+pub fn App.config_file(a: App) -> str { under(a.home, "apps/${a.name}.toml") }
+pub fn App.log_file(a: App) -> str { under(a.home, "logs/${a.name}.log") }
+pub fn App.lock_file(a: App) -> str { under(a.home, "state/${a.name}.lock") }
+pub fn App.state_file(a: App) -> str { under(a.home, "state/${a.name}.json") }
+pub fn App.releases_file(a: App) -> str { under(a.home, "state/${a.name}.releases.json") }
+pub fn App.record_file(a: App, id: u64) -> str { under(a.home, "state/${a.name}.$id.json") }
+
+pub fn App.deployments(a: App) -> str { under(a.folder, "deployments") }
+pub fn App.deployment_folder(a: App, id: u64) -> str { under(a.deployments(), "$id") }
+pub fn App.logs(a: App) -> str { under(a.folder, "logs") }
+pub fn App.data(a: App) -> str { under(a.folder, "data") }
+pub fn App.scratch(a: App) -> str { under(a.data(), "_app") }
+
+pub fn App.group(a: App) -> str { "dep-${a.name}" }
+pub fn App.release_service(a: App) -> str { "${a.group()}-release" }
+
+pub fn App.config(a: App) -> Config needs { std.sys.Fs } fails { Error } {
+    let config = Config.parse(read_file(a.config_file())?) catch { e => fail .Server("${a.config_file()}: ${e.message()}") }
+    if is_same_name(config.service.name ?? a.group(), a.release_service()) {
+        fail .Server("${a.config_file()}: service.name belongs to the release command's service")
+    }
+    config
+}
+
+pub fn App.settings_sha256(a: App, config: Config) -> str needs { std.sys.Fs } fails { Error } {
+    let score = if config.score is .Some(path) { read_file(path)? } else { "" }
+    text_sha256("${read_file(a.config_file())?}\0$score")
+}
+
+pub fn App.record(a: App, id: u64) -> Deployment needs { std.sys.Fs } fails { Error } { load<Deployment>(a.record_file(id))? }
+
+pub fn App.reveal(a: App, value: str) -> str needs { std.sys.Fs, Windows } fails { Error } {
+    let name = std.text.strip_prefix(value, "secret:") catch { NotFound {} => return value.clone() }
+    let path = under(a.home, "secrets/$name")
+    if !is_valid_name(name) || !exists(path)? { fail .Server("secret `$name` doesn't exist; run `dep secret set $name`") }
+    Windows.decrypt(read_file(path)?)?
+}
+
+pub fn App.reveal_option(a: App, value: Option<str>) -> Option<str> needs { std.sys.Fs, Windows } fails { Error } {
+    let .Some(v) = value else { return .None }
+    .Some(a.reveal(v)?)
+}
+
+pub fn App.say(a: App, message: str) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    let text = message.replace("\r", "").replace("\n", " | ")
+    let line = "${std.time.format_rfc3339(std.sys.Clock.wall())} ${a.name}: $text\n"
+    std.sys.Stdio.write_out(line) catch { e => std.sys.Stdio.eprintln("can't print: ${e.kind}") }
+    append(a.log_file(), line) catch { e => std.sys.Stdio.eprintln("can't write to ${e.path}: ${e.kind}") }
+}

@@ -1,0 +1,80 @@
+namespace dep
+
+pub bundle Machine = { std.sys.Fs, std.sys.Clock, std.sys.Stdio, Network, Windows }
+
+pub struct Session { pub app: App, pub state: State }
+
+pub enum Outcome { Idle, Live { version: str }, Failed { reason: str } }
+
+pub fn Session.open(app: App) -> Session needs { Machine } fails { Error } {
+    let s = Session { app: app.clone(), state: State.load(app.state_file())? }
+    if s.state.in_progress is .Some(op) {
+        app.say("[${op.target.id}] undoing an interrupted run")
+        s.undo()?
+    }
+    s
+}
+
+pub fn Session.save(s: Session) needs { std.sys.Fs } fails { Error } { save(s.app.state_file(), s.state)? }
+
+fn Session.releases(s: Session, config: Config) -> Vec<Release> needs { Machine } fails { Error } {
+    s.app.github(config)?.releases(s.app.releases_file())?
+}
+
+pub fn App.github(a: App, config: Config) -> GitHub needs { std.sys.Fs, Windows } fails { Error } {
+    GitHub { host: config.host.clone(), repo: config.repo.clone(), token: a.reveal_option(config.token)? }
+}
+
+pub fn Session.poll(mut s: Session) -> Outcome needs { Machine } fails { Error } {
+    let config = s.app.config()?
+    if s.state.pinned.is_some() || !config.automatic { return .Idle }
+    let c = planned(s.releases(config)?, config, s.state, s.app.settings_sha256(config)?) ?? return .Idle
+    s.deploy(config, c, .None)?
+}
+
+pub fn Session.deploy_version(mut s: Session, version: Option<str>) -> Outcome needs { Machine } fails { Error } {
+    let config = s.app.config()?
+    let c = requested(s.releases(config)?, config, version) ?? fail .Server("no matching release has the asset `${config.asset}`")
+    let text = c.version.to_str()
+    s.state.rejected.retain { r => r.version != text }
+    s.deploy(config, c, version)?
+}
+
+fn Session.deploy(mut s: Session, config: Config, c: Candidate, pin: Option<str>) -> Outcome needs { Machine } fails { Error } {
+    let target = Deployment.Ref { id: s.state.next_id, version: c.version.to_str() }
+    s.state.next_id += 1
+    s.state.in_progress = .Some(Operation {
+        kind: .Deploy { digest: c.asset.digest.clone(), settings: s.app.settings_sha256(config)? }, target, previous: s.state.live.clone(), stage: .DownloadBundle, pin: pin.clone()
+    })
+    let outcome = s.conclude(try {
+        s.build(config, c)?
+        s.switch()?
+    })?
+    if outcome is .Live { .. } { s.prune(config.keep) catch { e => s.app.say("can't clean up yet: ${e.message()}") } }
+    outcome
+}
+
+pub fn Session.rollback(mut s: Session, id: Option<u64>) -> Outcome needs { Machine } fails { Error } {
+    let live = s.state.live.clone() ?? fail .Server("nothing is deployed yet")
+    let earlier = s.state.history.filter { d => if id is .Some(wanted) { d.id == wanted && wanted != live.id } else { d.id < live.id } }
+    if earlier.is_empty() { fail .Server("there's no such earlier deployment on this server") }
+    let target = earlier[earlier.len() - 1].clone()
+    s.preflight(target.id)?
+    s.state.in_progress = .Some(Operation {
+        kind: .Rollback, pin: .Some(target.version.clone()), target, previous: .Some(live), stage: .AfterInstall
+    })
+    s.conclude(try s.switch())?
+}
+
+pub fn Session.pin(mut s: Session) -> Outcome needs { Machine } fails { Error } {
+    let live = s.state.live.clone() ?? fail .Server("nothing is deployed yet")
+    s.state.pinned = .Some(live.version)
+    s.save()?
+    .Idle
+}
+
+pub fn Session.unpin(mut s: Session) -> Outcome needs { Machine } fails { Error } {
+    s.state.pinned = .None
+    s.save()?
+    .Idle
+}
