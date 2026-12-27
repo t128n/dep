@@ -1,6 +1,6 @@
 namespace dep
 
-pub bundle Machine = { std.sys.Fs, std.sys.Clock, std.sys.Stdio, Network, Windows }
+pub bundle Machine = { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio, Network, Windows }
 
 pub struct Session { pub app: App, pub state: State }
 

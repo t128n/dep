@@ -1,6 +1,6 @@
 namespace dep
 
-const VERSION: str = "0.3.0"
+const VERSION: str = "0.4.0"
 const LOG_LINES: u64 = 50
 
 @derive(cli.Command)
@@ -54,6 +54,8 @@ pub enum Command {
     }
     @cli.Command(help: "Manage secrets")
     Secret { action: SecretCommand }
+    @cli.Command(help: "Carry runtimes such as node to a server without internet access")
+    Tools { action: ToolsCommand }
     @cli.Command(help: "Create a volume from existing data")
     Import {
         @cli.Command(positional: true)
@@ -71,6 +73,27 @@ pub enum Command {
 }
 
 @derive(cli.Command)
+pub enum ToolsCommand {
+    @cli.Command(help: "On a Windows PC with internet access and mise: pack a tool into a zip")
+    Download {
+        @cli.Command(positional: true, help: "Such as node@22, or any other tool that mise knows")
+        tool: str
+    }
+    @cli.Command(help: "On the server: install a tool from its zip")
+    Install {
+        @cli.Command(positional: true, help: "A name such as node, looked up in this folder, or the path of a zip")
+        tool: str
+    }
+    @cli.Command(help: "Show the installed tools and who uses them")
+    List
+    @cli.Command(help: "Remove a version that no deployment uses")
+    Remove {
+        @cli.Command(positional: true, help: "Such as node@22.11.0")
+        tool: str
+    }
+}
+
+@derive(cli.Command)
 pub enum SecretCommand {
     @cli.Command(help: "Encrypt a secret read from stdin")
     Set {
@@ -79,7 +102,7 @@ pub enum SecretCommand {
     }
 }
 
-pub fn main() -> u8 needs { Machine, std.sys.Env } {
+pub fn main() -> u8 needs { Machine, Mise } {
     let command = cli.try_parse_env_as<Command>("dep", VERSION) catch { usage => return cli.report(move usage) }
     execute(command) catch { e => {
         std.sys.Stdio.eprintln("dep: ${e.message()}")
@@ -91,7 +114,7 @@ fn print(text: str) needs { std.sys.Stdio } fails { Error } {
     std.sys.Stdio.write_out(text) catch { e => fail Error.from_io(e) }
 }
 
-fn execute(command: Command) -> u8 needs { Machine, std.sys.Env } fails { Error } {
+fn execute(command: Command) -> u8 needs { Machine, Mise } fails { Error } {
     match command {
         .Init => { init()?; 0 }
         .Run { seconds } => { run(seconds)?; 0 }
@@ -121,6 +144,7 @@ fn execute(command: Command) -> u8 needs { Machine, std.sys.Env } fails { Error 
             print("${std.text.join(lines.slice(from, lines.len()), "\n")}\n")?
             0
         }
+        .Tools { action } => { tools(action)?; 0 }
         .Secret { action: .Set { name } } => { set_secret(name)?; 0 }
         .Check { file } => {
             let _ = Recipe.parse(read_file(file)?) catch { e => fail .Server("$file: ${e.message()}") }
@@ -130,13 +154,32 @@ fn execute(command: Command) -> u8 needs { Machine, std.sys.Env } fails { Error 
     }
 }
 
-fn init() needs { Machine, std.sys.Env } fails { Error } {
+fn tools(action: ToolsCommand) needs { Machine, Mise } fails { Error } {
+    match action {
+        .Download { tool } => {
+            if !std.sys.host_is_windows() { fail .Server("run this on Windows, so that mise fetches the Windows build") }
+            if std.sys.Env.var("PROCESSOR_ARCHITECTURE") == .Some("ARM64") && std.sys.Env.var("MISE_ARCH") != .Some("x64") {
+                fail .Server("this PC has an ARM processor; set MISE_ARCH=x64 first")
+            }
+            let archive = download_tool(tool, ".")?
+            print("$archive\nsha256 ${file_sha256(under(".", archive))?}\nCopy it to the server and run `dep tools install` there.\n")?
+        }
+        .Install { tool } => print("${install_tool(home(), tool, ".")?.label()} is installed\n")?
+        .List => for t in installed_tools(home())? {
+            let users = tool_users(t.label())?
+            print("${t.label()}${if users.is_empty() { "" } else { ", used by ${std.text.join(users, ", ")}" }}\n")?
+        }
+        .Remove { tool } => remove_tool(home(), tool)?
+    }
+}
+
+fn init() needs { Machine } fails { Error } {
     Windows.secure(home(), .None)?
     for folder in ["apps", "bin", "logs", "secrets", "state"] { make_folder(under(home(), folder))? }
     if !exists(apps_folder())? { Windows.secure(apps_folder(), .None)? }
 }
 
-fn set_secret(name: str) needs { Machine, std.sys.Env } fails { Error } {
+fn set_secret(name: str) needs { Machine } fails { Error } {
     let input = std.bytes.Bytes.new()
     while (std.sys.Stdio.read_in(mut input) catch { e => fail Error.from_io(e) }) > 0 {}
     let text = input.to_str() catch { std.Malformed { .. } => fail .Server("stdin isn't UTF-8 text") }
@@ -187,7 +230,7 @@ pub fn backoff_seconds(failures: u64) -> u64 {
     if failures == 0 { 0 } else { 60 * std.num.min(15, 1 << std.num.min(failures - 1, 4)) }
 }
 
-fn run(seconds: u64) needs { Machine, std.sys.Env } fails { Error } {
+fn run(seconds: u64) needs { Machine } fails { Error } {
     if seconds < 10 || seconds > ONE_DAY { fail .Server("the interval must be 10 to $ONE_DAY seconds") }
     let _ = (try print("dep $VERSION polling every $seconds seconds\n")).ok()
     let backoffs: Map<str, Backoff> = Map.new()

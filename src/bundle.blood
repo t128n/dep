@@ -19,6 +19,16 @@ pub fn unzip(archive: str, dest: str, strip: u64) needs { std.sys.Fs } fails { E
     }
 }
 
+pub fn zip_folder(folder: str, archive: str) needs { std.sys.Fs } fails { Error } {
+    let bundle = zip.Archive.new()
+    for (path, is_folder) in walk(folder, "")? {
+        if is_folder { continue }
+        let bytes = std.sys.Fs.read(under(folder, path)) catch { e => fail Error.from_io(e) }
+        bundle.put(path, bytes, .Deflated) catch { e => fail .Server("can't pack $path: $e") }
+    }
+    std.sys.Fs.write(archive, zip.Archive.to_bytes(bundle)) catch { e => fail Error.from_io(e) }
+}
+
 fn layout(archive: zip.Archive, strip: u64) -> Map<u64, str> fails { Error } {
     let files: Map<u64, str> = Map.new()
     let names: Set<str> = Set.new()

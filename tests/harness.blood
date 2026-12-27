@@ -62,6 +62,7 @@ layer Windows.Fake(move sim: str): Windows needs { std.sys.Fs } {
         make_folder(path)?
     }
     fn grant(_path: str, _group: str) fails { Error } { strike(sim, "grant")? }
+    fn share(_path: str) fails { Error } { strike(sim, "share")? }
     fn link(path: str, target: str) fails { Error } {
         strike(sim, "link")?
         std.sys.Fs.symlink(target, path) catch { e => fail Error.from_io(e) }
@@ -118,6 +119,19 @@ layer Windows.Fake(move sim: str): Windows needs { std.sys.Fs } {
     }
 }
 
+layer Mise.Fake(move sim: str): Mise needs { std.sys.Fs } {
+    fn latest(request: str) -> str fails { Error } {
+        if request.contains("nope") { fail .Server("nope not found in mise tool registry") }
+        text("$sim/mise-version")
+    }
+    fn install_into(tool: str, folder: str) fails { Error } {
+        if tool.contains("source-only") { put("$folder/README", tool)?; return }
+        put("$folder/node.exe", tool)?
+        put("$folder/bin/npm.exe", tool)?
+        put("$folder/lib/größe.js", tool)?
+    }
+}
+
 layer std.sys.Fs.Bad(move sim: str): std.sys.Fs needs { std.sys.Fs } {
     fn copy_file_with(from: str, to: str, opts: std.sys.CopyOptions) -> u64 fails { std.sys.IoError } {
         if to.ends_with("b.txt") && std.sys.Fs.exists("$sim/disk-full")? { fail std.sys.io(.Denied, to) }
@@ -138,8 +152,8 @@ layer std.sys.Fs.Bad(move sim: str): std.sys.Fs needs { std.sys.Fs } {
 fn publish(sim: str, words: Vec<str>) needs { std.sys.Fs } fails { Error } {
     let version = words[1]
     let bundle = zip.Archive.new()
-    let command = if words.contains("secret-in-command") { "[./billing.exe, '$${resources.db.url}']" } else { "[./billing.exe]" }
-    bundle.put("score.yaml", RECIPE.replace("[./billing.exe]", command), .Deflated) catch { e => fail .Server("can't build the zip: $e") }
+    let command = if words.contains("secret-in-command") { "[./billing.exe, '$${resources.db.url}']" } else { if words.contains("@node") { "[node, server.js]" } else { "[./billing.exe]" } }
+    bundle.put("score.yaml", RECIPE.replace("[./billing.exe]", command).replace("migrate.exe up'", if words.contains("@node") { "migrate.exe up', dep/tools: node@22" } else { "migrate.exe up'" }), .Deflated) catch { e => fail .Server("can't build the zip: $e") }
     for exe in ["billing.exe", "migrate.exe"] { bundle.put(exe, version, .Deflated) catch { e => fail .Server("can't build the zip: $e") } }
     bundle.put("http-status", words[2], .Stored) catch { e => fail .Server("can't build the zip: $e") }
     for i in 3..words.len() { bundle.put(words[i], "from the zip", .Stored) catch { e => fail .Server("can't build the zip: $e") } }
@@ -155,7 +169,7 @@ fn outcome(r: Result<Outcome, Error>) -> str {
     match r { .Ok(.Idle) => "idle", .Ok(.Live { version }) => "live $version", .Ok(.Failed { reason }) => "failed: $reason", .Err(e) => "error: ${e.message()}" }
 }
 
-fn step(root: str, a: App, line: str) -> (str, str) needs { Machine } fails { Error } {
+fn step(root: str, a: App, line: str) -> (str, str) needs { Machine, Mise } fails { Error } {
     let cut = line.split_once(" => ") catch { NotFound {} => std.text.Pair { before: line.clone(), after: "" } }
     let w = cut.before.trim().split(" ")
     let arg = if w.len() > 1 { w[1].clone() } else { "" }
@@ -172,7 +186,13 @@ fn step(root: str, a: App, line: str) -> (str, str) needs { Machine } fails { Er
         "file" => return (text(path), w[3].clone()),
         "no" => return (if has(path) { "$arg exists" } else { "" }, ""),
         "lacks" => return (if text(path).contains(w[2]) { "$arg holds ${w[2]}" } else { "" }, ""),
+        "holds" => return (if text(path).contains(w[2]) { "yes" } else { "$arg lacks ${w[2]}" }, "yes"),
         "app" => return (if text("$root/sim/dep-billing.state") == "running" { text("${text("$root/sim/serving")}/billing.exe") } else { "nothing" }, arg),
+        "tools" => return (try { match w[1] {
+            "download" => { put("$root/sim/mise-version", w[3])?; download_tool(w[2], "$root/sim")? }
+            "install" => install_tool("$root/home", w[2], "$root/sim")?.label()
+            _ => { remove_tool("$root/home", w[2])?; "removed" }
+        } } catch { e => "error: ${e.message()}" }, cut.after),
         "poll" | "deploy" | "rollback" | "pin" | "unpin" | "import" => return (outcome(try {
             let s = Session.open(a)?
             match w[0] {
@@ -194,7 +214,8 @@ fn play(script: str) -> bool needs { std.sys.Host } {
         let t = std.r#test.TempDir.with_prefix("dep")?
         defer std.r#test.TempDir.close(move t)?
         let root = t.path().clone()
-        provide { Network.Fake("$root/sim"), Windows.Fake("$root/sim"), std.sys.Fs.Bad("$root/sim") } {
+        let env = std.sys.EnvMap.from([("DEP_HOME", "$root/home"), ("DEP_APPS", "$root/apps"), ("PATH", "/system")]) catch { std.Malformed { .. } => fail Error.Server("bad environment") }
+        provide { std.sys.Env.Fixed(env), Network.Fake("$root/sim"), Windows.Fake("$root/sim"), Mise.Fake("$root/sim"), std.sys.Fs.Bad("$root/sim") } {
             let a = App { name: "billing", home: "$root/home", folder: "$root/apps/billing" }
             for d in ["home/logs", "home/state", "sim"] { make_folder("$root/$d")? }
             put(a.config_file(), CONFIG)?

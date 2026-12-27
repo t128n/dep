@@ -479,3 +479,67 @@ test "state from another version is named as such" {
         poll => error: home/state/billing.json was written by another version
         """) }
 }
+
+test "a tool travels from a PC to the server and into the app" {
+    provide { std.sys.Host } { assert play("""
+        tools download node@22 22.11.0 => node-22.11.0-windows-x64.zip
+        tools install node => node@22.11.0
+        tools install node => node@22.11.0
+        file home/tools/node/22.11.0/files/node.exe = node@22.11.0
+        file home/tools/node/22.11.0/files/lib/größe.js = node@22.11.0
+        no home/tools/incoming
+        no sim/node-22.11.0-windows-x64.zip.partial
+        publish 0.1.0 200 @node
+        poll => live 0.1.0
+        holds home/state/billing.1.json tools/node/22.11.0/files/node.exe
+        holds home/state/billing.1.json files/bin;/system
+        holds home/state/billing.1.json "PATH":
+        app 0.1.0
+        """) }
+}
+
+test "an app waits for its tool, and an update keeps the way back" {
+    provide { std.sys.Host } { assert play("""
+        publish 0.1.0 200 @node
+        poll => error: node@22 isn't installed here; run `dep tools download node@22`
+        tools download node@20 20.18.0
+        tools install node
+        poll => error: node@22 isn't installed here
+        tools download node@22 22.9.0
+        tools install node
+        poll => live 0.1.0
+        tools download node@22 22.2.0
+        tools install node@22.2.0
+        tools download node@22 22.11.0
+        tools install node@22
+        tools download node@22 22.10.0
+        tools install node@22.10.0
+        publish 0.2.0 200 @node
+        poll => live 0.2.0
+        holds home/state/billing.4.json node@22.11.0
+        tools remove node@20.18.0 => removed
+        rollback => live 0.1.0
+        """) }
+}
+
+test "a tool that a deployment needs can't be removed" {
+    provide { std.sys.Host } { assert play("""
+        tools download node@22 22.11.0
+        tools install node
+        publish 0.1.0 200 @node
+        poll => live
+        tools remove node@22.11.0 => error: node@22.11.0 is still used by a deployment of billing
+        tools remove node@22 => error: `node@22` isn't installed
+        """) }
+}
+
+test "tools that can't work are refused while downloading or installing" {
+    provide { std.sys.Host } { assert play("""
+        tools download nope 1 => error: nope not found
+        tools download source-only 1.0 => error: source-only 1.0 holds no Windows program
+        tools install node => error: there's no zip of node in this folder
+        write sim/node-22.0.0-windows-x64.zip junk
+        tools install node => error: can't read the zip
+        no home/tools/node
+        """) }
+}

@@ -9,7 +9,8 @@ A `Session` is an app and its state, held under the app's lock. It runs one `Ope
 | `switch.blood` | Stop, start, check, undo and pruning |
 | `config.blood`, `recipe.blood` | The server's settings and `score.yaml` |
 | `github.blood`, `releases.blood` | The release list, and which release to run |
-| `windows.blood`, `network.blood` | The two services that reach outside, and `powershell.blood` behind the first |
+| `tools.blood` | Runtimes that an app needs, packed on a PC and installed on the server |
+| `windows.blood`, `network.blood` | The services that reach outside, and `powershell.blood` behind the first |
 
 ## Rules to keep
 
@@ -37,6 +38,12 @@ Breaking one of these can lose data, leak a secret or leave an app down.
 - The release command always runs through WinSW, which reports its exit code.
 - An app counts as healthy only while its service runs. Another program on the port could answer for it.
 
+**Tools**
+
+- mise does all resolving, downloading and checking, and only on the PC. The server never runs mise.
+- A tool is unpacked where only administrators can open it, opened for reading and then renamed, so a half-installed one is never used.
+- A deployment records the exact versions it runs with, and those can't be removed.
+
 **Secrets**
 
 - Secrets go through stdin, because other users can read command lines. That includes the command line of a `native` service.
@@ -57,6 +64,8 @@ Breaking one of these can lose data, leak a secret or leave an app down.
 | `app <version>` | Checks what the running service serves; `nothing` when it's down |
 | `file <path> = <text>`, `lacks <path> <text>`, `no <path>` | Checks a file |
 | `write <path> <text>`, `remove <path>` | Changes a file |
+| `tools download <tool> <version>`, `tools install <tool>`, `tools remove <tool>` | Runs the command, with `<version>` as mise's answer |
+| `holds <path> <text>` | Checks that a file contains a text |
 | `fail glitch <op> <n>` | The nth call of a Windows operation fails |
 | `fail cut <op> <n>` | The same, and everything fails until `reboot` |
 

@@ -15,6 +15,7 @@ pub layer Windows.PowerShell: Windows needs { std.sys.Process, std.sys.Env } {
         let _ = perform(Task { op: "secure", path: path.clone(), group: readers.clone() ?? "" })?
     }
     fn grant(path: str, group: str) fails { Error } { let _ = perform(Task { op: "grant", path: path.clone(), group: group.clone() })? }
+    fn share(path: str) fails { Error } { let _ = perform(Task { op: "share", path: path.clone() })? }
     fn link(path: str, target: str) fails { Error } { let _ = perform(Task { op: "link", path: path.clone(), target: target.clone() })? }
     fn unlink(path: str) fails { Error } { let _ = perform(Task { op: "unlink", path: path.clone() })? }
     fn encrypt(text: str) -> str fails { Error } { perform(Task { op: "encrypt", text: text.clone() })? }
@@ -65,6 +66,7 @@ $s = $in.service
 $key = "HKLM:\SYSTEM\CurrentControlSet\Services\$($s.name)"
 $admins = [Security.Principal.SecurityIdentifier]'S-1-5-32-544'
 $system = [Security.Principal.SecurityIdentifier]'S-1-5-18'
+$users = [Security.Principal.SecurityIdentifier]'S-1-5-32-545'
 
 function Sid($name) { ([Security.Principal.NTAccount]($name -replace '^\.\\', "$env:COMPUTERNAME\")).Translate([Security.Principal.SecurityIdentifier]) }
 function Find-Service { Get-CimInstance Win32_Service -Filter "Name='$($s.name)'" }
@@ -208,6 +210,11 @@ try {
     'grant' {
       $acl = [IO.Directory]::GetAccessControl($in.path)
       Add-Rule $acl (Get-Group) 'Modify'
+      [IO.Directory]::SetAccessControl($in.path, $acl)
+    }
+    'share' {
+      $acl = [IO.Directory]::GetAccessControl($in.path)
+      Add-Rule $acl $users 'ReadAndExecute'
       [IO.Directory]::SetAccessControl($in.path, $acl)
     }
     'encrypt' {

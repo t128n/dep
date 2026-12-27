@@ -34,7 +34,8 @@ function buildNode(_app, stage) {
   for (const name of readdirSync('.')) {
     if (!skip.has(name)) cpSync(name, join(stage, name), { recursive: true, dereference: true })
   }
-  if (windows) copyFileSync(process.execPath, join(stage, 'node.exe'))
+  const hasTool = existsSync('score.yaml') && /dep\/tools:.*\bnode\b/.test(readFileSync('score.yaml', 'utf8'))
+  if (windows && !hasTool) copyFileSync(process.execPath, join(stage, 'node.exe'))
   const start = /^node\s+([\w./-]+)$/.exec(scripts.start ?? '')
   return start && ['node', start[1]]
 }

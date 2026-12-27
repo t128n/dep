@@ -25,6 +25,7 @@ pub struct Deployment {
     pub health: Option<Health>
     pub health_timeout: u64
     pub service: Service
+    pub tools: Vec<str> = []
 }
 
 @derive(std.Json)

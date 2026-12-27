@@ -3,6 +3,7 @@ namespace dep
 pub service Windows default Windows.PowerShell {
     fn secure(path: str, readers: Option<str>) fails { Error };
     fn grant(path: str, group: str) fails { Error };
+    fn share(path: str) fails { Error };
     fn link(path: str, target: str) fails { Error };
     fn unlink(path: str) fails { Error };
     fn encrypt(text: str) -> str fails { Error };

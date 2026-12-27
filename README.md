@@ -89,6 +89,37 @@ resources:
 
 [Publish releases](docs/releasing.md) from Go and npm repositories with the shared workflow, or any other way: a semver tag and a Windows zip are enough.
 
+## Install tools without internet access
+
+A server often can't download runtimes itself. Prepare them on a Windows PC that has internet access, this `dep.exe` and [mise](https://mise.jdx.dev):
+
+```powershell
+dep tools download node@22      # writes node-22.x.y-windows-x64.zip
+```
+
+Copy the zip to the server and install it from that folder:
+
+```powershell
+dep tools install node
+```
+
+Then name it in `score.yaml`. Separate several tools with spaces:
+
+```yaml
+metadata:
+  name: billing
+  annotations: { dep/tools: node@22 }
+```
+
+- mise finds the version, downloads the tool and checks it, so any tool in [its registry](https://mise.jdx.dev/registry.html) works if it has a Windows build with an `.exe` in its folder, `bin` or `Scripts`. That includes tools from aqua, such as `aqua:jqlang/jq`.
+- The app and its release command find the tool on their `PATH`. Apps can read tools but not change them.
+- `node@22` picks the newest 22.x on the server at each deployment. A deployment keeps its version, so a rollback brings the old one back.
+- An app whose tool is missing isn't touched. It deploys at a later poll, once the tool is installed.
+- `download` prints the zip's SHA-256. Compare it on the server with `Get-FileHash`.
+- `dep tools list` shows who uses what, and `dep tools remove node@22.11.0` refuses while a deployment needs it.
+
+The server itself still has to reach GitHub, or your `ghe.com` tenant or GitHub Enterprise Server, to find releases.
+
 ## Move an existing app
 
 dep won't adopt a folder that's already there. Before the first deployment, set `automatic = false`, stop the old app, and run `dep import billing uploads D:\old\uploads`. It copies and compares every file. Then run `dep deploy billing` and remove `automatic = false`. A custom `path` must sit in a folder that ordinary users can't write to.

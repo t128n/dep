@@ -25,19 +25,21 @@ pub fn Session.build(mut s: Session, config: Config, c: Candidate) needs { Machi
         fail .Server("without a readinessProbe, health_timeout must be at least $STEADY")
     }
     let recipe = raw.fill(s.app.values(config, raw.name)?)?
-    let service = s.app.service(config, recipe, folder)?
+    let tools = find_tools(s.app.home, recipe.tools)?
+    let service = s.app.service(config, recipe, folder, tools)?
     save(s.app.record_file(id), Deployment {
         id, version: c.version.to_str(), source
         score_sha256: text_sha256(score), settings_sha256: s.app.settings_sha256(config)?
         created: std.time.format_rfc3339(std.sys.Clock.wall()), links: recipe.volumes.keys()
         health: recipe.health.clone(), health_timeout: config.health_timeout, service: service.clone()
+        tools: [t.label() for t in tools]
     })?
     s.mount(config, recipe, folder)?
     s.preflight(id)?
 
     if recipe.release_command.is_empty() { return }
     let _ = s.enter(.AfterInstall)?
-    s.app.run_release_command(service.running(folder, recipe.release_command)?, config.release_timeout)?
+    s.app.run_release_command(service.running(folder, recipe.release_command, tools)?, config.release_timeout)?
 }
 
 fn App.fetch(a: App, config: Config, c: Candidate, dest: str) -> Deployment.Source needs { Machine } fails { Error } {
@@ -60,31 +62,40 @@ fn App.values(a: App, config: Config, name: str) -> Map<str, str> needs { std.sy
     values
 }
 
-fn App.service(a: App, config: Config, recipe: Recipe, folder: str) -> Service needs { std.sys.Fs } fails { Error } {
+fn App.service(a: App, config: Config, recipe: Recipe, folder: str, tools: Vec<Tool>) -> Service needs { std.sys.Env, std.sys.Fs } fails { Error } {
     let env = recipe.env.clone()
     if !env.contains("DATA_DIR") { env.insert("DATA_DIR", a.scratch()) }
+    if !tools.is_empty() {
+        let path = program_folders(tools)
+        path.push(env.get_cloned("PATH") ?? std.sys.Env.var("PATH") ?? "")
+        env.insert("PATH", std.text.join(path, ";"))
+    }
     let settings = config.service.clone()
     let service = Service {
         name: settings.name ?? a.group(), manager: settings.manager, program: "", arguments: "", folder: folder.clone()
         logs: a.logs(), env, account: settings.account, password: settings.password, automatic: true
-    }.running(folder, recipe.command)?
+    }.running(folder, recipe.command, tools)?
     if service.manager is .Native && !service.program.starts_with(folder) {
         fail .Server("service.manager = \"native\" needs a program from the zip, not `${service.program}`")
     }
     service
 }
 
-fn Service.running(s: Service, folder: str, command: Vec<str>) -> Service needs { std.sys.Fs } fails { Error } {
+fn Service.running(s: Service, folder: str, command: Vec<str>, tools: Vec<Tool>) -> Service needs { std.sys.Fs } fails { Error } {
     let args = [std.sys.win_quote_arg(command[i]) for i in 1..command.len()]
-    Service { program: find_program(folder, command[0])?, arguments: std.text.join(args, " "), ..s.clone() }
+    Service { program: find_program(folder, command[0], tools)?, arguments: std.text.join(args, " "), ..s.clone() }
 }
 
-fn find_program(folder: str, program: str) -> str needs { std.sys.Fs } fails { Error } {
+fn find_program(folder: str, program: str, tools: Vec<Tool>) -> str needs { std.sys.Fs } fails { Error } {
     let name = std.text.strip_prefix(program, "./") catch { NotFound {} => program.clone() }
     let is_bare = !has_any(program, "/\\:")
     let inside = under(folder, safe_relative(name)?)
     if exists(inside)? { return inside }
-    if is_bare && exists("$inside.exe")? { return "$inside.exe" }
+    if is_bare {
+        let file = if std.text.lower(name).ends_with(".exe") { name.clone() } else { "$name.exe" }
+        if exists(under(folder, file))? { return under(folder, file) }
+        for f in program_folders(tools) { if exists(under(f, file))? { return under(f, file) } }
+    }
     if !is_bare { fail .Release("the command `$program` isn't in the zip") }
     program.clone()
 }

@@ -52,7 +52,7 @@ fn digest_of(path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
     std.enc.hex_32(hash.finish())
 }
 
-fn walk(folder: str, inside: str) -> Vec<(str, bool)> needs { std.sys.Fs } fails { Error } {
+pub fn walk(folder: str, inside: str) -> Vec<(str, bool)> needs { std.sys.Fs } fails { Error } {
     let out: Vec<(str, bool)> = []
     for entry in list(under(folder, inside))? {
         let path = if inside.is_empty() { entry.name.clone() } else { "$inside/${entry.name}" }

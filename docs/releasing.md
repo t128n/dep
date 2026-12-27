@@ -21,7 +21,7 @@ A repository without a `score.yaml` gets a minimal one:
 | `go.mod` | `go build` for Windows, without cgo | `./billing.exe` |
 | `package-lock.json` | `npm ci`, `npm run build`, `npm prune` | `scripts.start`, if it's `node <file>` |
 
-npm apps carry the Node they were built with. The workflow doesn't install mise, so call the `pack` action from your own job for it.
+npm apps carry the Node they were built with, unless their `score.yaml` lists `node` under [`dep/tools`](../README.md#install-tools-without-internet-access). The workflow doesn't install mise, so call the `pack` action from your own job for it.
 
 [Sweet Release](https://github.com/chattocorp/sweet-release) turns change notes into versions and tags, and merging its release PR then deploys the app. Its tags don't start other workflows by default, so publish in the same run. It had no license file in December 2026; clear that before company use.
 

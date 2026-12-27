@@ -102,3 +102,27 @@ test "arguments follow the Windows quoting rules" {
 test "failing apps are polled less and less, up to 15 minutes" {
     for (failures, seconds) in [(0u64, 0u64), (1, 60), (3, 240), (4, 480), (9, 900)] { assert backoff_seconds(failures) == seconds }
 }
+
+test "tool requests" {
+    let cases = [
+        ("node@22", "node|22|node"), ("node", "node||node"), ("aqua:jqlang/jq@1.8.2", "jq|1.8.2|aqua:jqlang/jq")
+        ("java@temurin-21", "java|temurin-21|java"), ("npm:@acme/tool@1.0", "tool|1.0|npm:@acme/tool"), ("npm:@acme/tool", "tool||npm:@acme/tool")
+    ]
+    for (text, want) in cases {
+        let r = Tool.Request.parse(text)?
+        assert "${r.name}|${r.version}|${r.source}" == want
+    }
+    for text in ["", "node@", "node@../x", "node@22 x", "no de@1", "..@1"] {
+        assert (try Tool.Request.parse(text)).is_err()
+    }
+}
+
+test "tools in a recipe" {
+    let with_tools = recipe("", "").replace("team/size: 5", "dep/tools: TOOLS")
+    for (tools, want) in [
+        ("node@22 jq", "fine")
+        ("node@22 node@20", "`node` is listed twice in dep/tools")
+        ("node@", "`node@` isn't a tool like node@22")
+        ("22", "the annotation dep/tools must be text; put it in quotes")
+    ] { assert recipe_problem(with_tools.replace("TOOLS", tools)) == want }
+}

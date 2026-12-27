@@ -4,6 +4,7 @@ $sim = "$env:RUNNER_TEMP\sim"
 $root = "$env:ProgramData\dep"
 $dep = "$root\bin\dep.exe"
 $demo = 'C:\apps\demo'
+$miseVersion = '2026.12.19'
 
 function Check($name, $got, $want) {
   if ("$got" -eq "$want") { return Write-Host "ok   $name" }
@@ -35,7 +36,7 @@ function Set-App($name, $service = '') {
   Set-Content "$root\apps\$name.toml" "host = `"localhost:8443`"`ntoken = `"secret:github`"`nrepo = `"acme/$name`"`nasset = `"$name-{version}-windows-x64.zip`"`nkeep = 2`nhealth_timeout = 15`n[resources.db]`nurl = `"secret:demo-db`"`n[service]`n$service"
 }
 
-New-Item -ItemType Directory -Force "$sim\demo", "$sim\web", "$sim\squat" | Out-Null
+New-Item -ItemType Directory -Force "$sim\demo", "$sim\web", "$sim\tooled", "$sim\squat" | Out-Null
 $cert = New-SelfSignedCertificate -DnsName localhost, assets.test -CertStoreLocation Cert:\LocalMachine\My
 Export-PfxCertificate $cert -FilePath "$sim\cert.pfx" -Password (ConvertTo-SecureString e2e -AsPlainText -Force) | Out-Null
 Export-Certificate $cert -FilePath "$sim\cert.cer" | Import-Certificate -CertStoreLocation Cert:\LocalMachine\Root | Out-Null
@@ -112,6 +113,36 @@ try {
   Check 'the next poll recovers and deploys' (Invoke-Dep poll demo) 0
   Check 'version after the crash' (Get-Page version) 0.7.0
   Check 'every upload survived' ((Get-ChildItem "$demo\data\uploads").Name -join ',') '0.1.0.txt,0.3.0.txt,0.4.0.txt,0.5.0.txt,0.6.0.txt'
+
+  Push-Location "$repo\e2e\nodeapp"
+  Set-Content score.yaml @'
+apiVersion: score.dev/v1b1
+metadata: { name: tooled, annotations: { dep/tools: node@22 } }
+containers:
+  app:
+    image: "."
+    command: [node, server.js]
+    variables: { PORT: "18082" }
+    readinessProbe: { httpGet: { path: /, port: 18082 } }
+'@
+  node "$repo\pack\pack.mjs" tooled 1.0.0 out | Out-Host
+  Move-Item out\tooled-1.0.0-windows-x64.zip "$sim\tooled\"
+  Remove-Item score.yaml
+  Pop-Location
+  Set-App tooled
+  Check 'a missing tool is reported' (Invoke-Dep poll tooled) 1
+  Push-Location $sim
+  & curl.exe -q -fsSL -o mise.zip "https://github.com/jdx/mise/releases/download/v$miseVersion/mise-v$miseVersion-windows-x64.zip"
+  Expand-Archive mise.zip mise
+  $env:Path = "$(Split-Path (Get-ChildItem mise -Recurse -Filter mise.exe)[0].FullName);$env:Path"
+  Check 'tools download' (Invoke-Dep tools download node@22) 0
+  Check 'tools install' (Invoke-Dep tools install node) 0
+  Pop-Location
+  Check 'the app deploys with its tool' (Invoke-Dep poll tooled) 0
+  Check 'the app runs the installed tool' ((Get-Page '' 18082) -like "$root\tools\node\22.*\files\node.exe") 'True'
+  $tool = Get-ChildItem "$root\tools\node"
+  Check 'apps can''t change a tool' @((Get-Acl $tool.FullName).Access | Where-Object { $_.IdentityReference -notmatch 'Administrators$|SYSTEM$' -and $_.FileSystemRights -match 'Write|Modify|Full' }).Count 0
+  Check 'a tool in use stays' (Invoke-Dep tools remove "node@$($tool.Name)") 1
 
   Push-Location "$repo\e2e\nodeapp"
   node "$repo\pack\pack.mjs" web 1.0.0 out | Out-Host
