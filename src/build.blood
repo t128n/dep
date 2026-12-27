@@ -18,12 +18,7 @@ pub fn Session.build(mut s: Session, config: Config, c: Candidate) needs { Machi
     if config.score is .None && !exists(score_file)? { fail .Release("the zip has no score.yaml; keep one on the server and set `score`") }
     let score = read_file(score_file)?
     let raw = Recipe.parse(score)?
-    if config.service.manager is .Native && (raw.command.any { word => word.contains("$${resources.") }) {
-        fail .Server("with service.manager = \"native\", pass `$${resources...}` in variables, not in the command")
-    }
-    if raw.health is .None && config.health_timeout < STEADY {
-        fail .Server("without a readinessProbe, health_timeout must be at least $STEADY")
-    }
+    config.check_recipe(raw)?
     let recipe = raw.fill(s.app.values(config, raw.name)?)?
     let tools = find_tools(s.app.home, recipe.tools)?
     let service = s.app.service(config, recipe, folder, tools)?

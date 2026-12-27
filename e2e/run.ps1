@@ -139,14 +139,15 @@ containers:
   & curl.exe -q -fsSL -o mise.zip "https://github.com/jdx/mise/releases/download/v$miseVersion/mise-v$miseVersion-windows-x64.zip"
   Expand-Archive mise.zip mise
   $env:Path = "$(Split-Path (Get-ChildItem mise -Recurse -Filter mise.exe)[0].FullName);$env:Path"
-  Check 'tools download' (Invoke-Dep tools download node@22) 0
-  Check 'tools install' (Invoke-Dep tools install node) 0
+  Check 'tools download' (Invoke-Dep tool download node@22) 0
+  Check 'tools install' (Invoke-Dep tool install node) 0
   Pop-Location
   Check 'the app deploys with its tool' (Invoke-Dep poll tooled) 0
   Check 'the app runs the installed tool' ((Get-Page '' 18082) -like "$root\tools\node\22.*\files\node.exe") 'True'
   $tool = Get-ChildItem "$root\tools\node"
   Check 'apps can''t change a tool' @((Get-Acl $tool.FullName).Access | Where-Object { $_.IdentityReference -notmatch 'Administrators$|SYSTEM$' -and $_.FileSystemRights -match 'Write|Modify|Full' }).Count 0
-  Check 'a tool in use stays' (Invoke-Dep tools remove "node@$($tool.Name)") 1
+  Check 'a secret in use stays' (Invoke-Dep secret remove github) 1
+  Check 'a tool in use stays' (Invoke-Dep tool remove "node@$($tool.Name)") 1
 
   Push-Location "$repo\e2e\nodeapp"
   node "$repo\pack\pack.mjs" web 1.0.0 out | Out-Host

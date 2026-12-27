@@ -178,7 +178,7 @@ fn step(root: str, a: App, line: str) -> (str, str) needs { Machine, Mise } fail
     match w[0] {
         "publish" => publish("$root/sim", w)?,
         "withdraw" => { let all = load<Vec<Release>>("$root/sim/releases.json")?; save("$root/sim/releases.json", all.filter { r => r.tag_name != "v$arg" })? }
-        "config" => put(a.config_file(), "$CONFIG\n${std.text.join(w.slice(1, w.len()), " ").replace("; ", "\n")}\n")?,
+        "config" => put(a.config_file(), "${if arg == "keep" { CONFIG.replace("keep = 2\n", "") } else { CONFIG }}\n${std.text.join(w.slice(1, w.len()), " ").replace("; ", "\n")}\n")?,
         "write" => put(path, w[2])?,
         "remove" => std.sys.Fs.remove_tree(path) catch { e => fail Error.from_io(e) },
         "fail" => put("$root/sim/fail-on", std.text.join(w.slice(1, 4), " "))?,
@@ -188,18 +188,22 @@ fn step(root: str, a: App, line: str) -> (str, str) needs { Machine, Mise } fail
         "lacks" => return (if text(path).contains(w[2]) { "$arg holds ${w[2]}" } else { "" }, ""),
         "holds" => return (if text(path).contains(w[2]) { "yes" } else { "$arg lacks ${w[2]}" }, "yes"),
         "app" => return (if text("$root/sim/dep-billing.state") == "running" { text("${text("$root/sim/serving")}/billing.exe") } else { "nothing" }, arg),
-        "tools" => return (try { match w[1] {
+        "secret" => return (try { match w[1] {
+            "set" => { set_secret("$root/home", w[2], w[3])?; "" }
+            "list" => std.text.join(secret_names("$root/home")?, ",")
+            _ => { remove_secret("$root/home", w[2])?; "removed" }
+        } } catch { e => "error: ${e.message()}" }, cut.after),
+        "tool" => return (try { match w[1] {
             "download" => { put("$root/sim/mise-version", w[3])?; download_tool(w[2], "$root/sim")? }
             "install" => install_tool("$root/home", w[2], "$root/sim")?.label()
             _ => { remove_tool("$root/home", w[2])?; "removed" }
         } } catch { e => "error: ${e.message()}" }, cut.after),
-        "poll" | "deploy" | "rollback" | "pin" | "unpin" | "import" => return (outcome(try {
+        "poll" | "deploy" | "rollback" | "unpin" | "import" => return (outcome(try {
             let s = Session.open(a)?
             match w[0] {
                 "poll" => s.poll()?
                 "deploy" => s.deploy_version(named)?
-                "rollback" => s.rollback(.None)?
-                "pin" => s.pin()?
+                "rollback" => s.rollback(named)?
                 "unpin" => s.unpin()?
                 _ => s.import_volume("uploads", path)?
             }

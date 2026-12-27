@@ -28,7 +28,7 @@ jobs:
         env: { TAG: "${{ inputs.tag }}", PREFIX: "${{ inputs.tag-prefix }}" }
         run: echo "version=${TAG#"$PREFIX"}" >> "$GITHUB_OUTPUT"
       - id: pack
-        uses: t128n/deploy/pack@main
+        uses: t128n/dep/pack@main
         with:
           app: ${{ inputs.app }}
           version: ${{ steps.version.outputs.version }}

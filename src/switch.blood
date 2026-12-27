@@ -29,7 +29,10 @@ pub fn Session.conclude(mut s: Session, result: Result<(), Error>) -> Outcome ne
         s.state.live = .Some(op.target.clone())
         s.state.pinned = op.pin.clone()
         s.state.in_progress = .None
-        if op.kind is .Deploy { .. } { s.state.history.push(op.target.clone()) }
+        if op.kind is .Deploy { .. } {
+            s.state.history.retain { d => d.version != version }
+            s.state.history.push(op.target.clone())
+        }
         s.save()?
         s.app.say("[${op.target.id}] $version is live")
         return .Live { version }

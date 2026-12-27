@@ -52,16 +52,15 @@ pub fn App.settings_sha256(a: App, config: Config) -> str needs { std.sys.Fs } f
 
 pub fn App.record(a: App, id: u64) -> Deployment needs { std.sys.Fs } fails { Error } { load<Deployment>(a.record_file(id))? }
 
-pub fn App.reveal(a: App, value: str) -> str needs { std.sys.Fs, Windows } fails { Error } {
-    let name = std.text.strip_prefix(value, "secret:") catch { NotFound {} => return value.clone() }
-    let path = under(a.home, "secrets/$name")
-    if !is_valid_name(name) || !exists(path)? { fail .Server("secret `$name` doesn't exist; run `dep secret set $name`") }
-    Windows.decrypt(read_file(path)?)?
-}
-
-pub fn App.reveal_option(a: App, value: Option<str>) -> Option<str> needs { std.sys.Fs, Windows } fails { Error } {
-    let .Some(v) = value else { return .None }
-    .Some(a.reveal(v)?)
+pub fn App.deployments_on_disk(a: App) -> Vec<Deployment> needs { std.sys.Fs } fails { Error } {
+    let state = State.load(a.state_file())?
+    let out: Vec<Deployment> = []
+    for d in state.history { out.push(a.record(d.id)?) }
+    if state.in_progress is .Some(op) {
+        let is_listed = state.history.any { d => d.id == op.target.id }
+        if !is_listed && exists(a.record_file(op.target.id))? { out.push(a.record(op.target.id)?) }
+    }
+    out
 }
 
 pub fn App.say(a: App, message: str) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } {

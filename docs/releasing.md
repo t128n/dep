@@ -9,7 +9,7 @@ on:
 permissions: { contents: write }
 jobs:
   release:
-    uses: t128n/deploy/.github/workflows/release-app.yml@main   # pin a commit SHA
+    uses: t128n/dep/.github/workflows/release-app.yml@main   # pin a commit SHA
     with: { app: billing, tag: "${{ github.ref_name }}" }
 ```
 
@@ -21,7 +21,7 @@ A repository without a `score.yaml` gets a minimal one:
 | `go.mod` | `go build` for Windows, without cgo | `./billing.exe` |
 | `package-lock.json` | `npm ci`, `npm run build`, `npm prune` | `scripts.start`, if it's `node <file>` |
 
-npm apps carry the Node they were built with, unless their `score.yaml` lists `node` under [`dep/tools`](../README.md#install-tools-without-internet-access). The workflow doesn't install mise, so call the `pack` action from your own job for it.
+npm apps carry the Node they were built with, unless their `score.yaml` lists `node` under [`dep/tools`](../README.md#runtimes). The workflow doesn't install mise, so call the `pack` action from your own job for it.
 
 [Sweet Release](https://github.com/chattocorp/sweet-release) turns change notes into versions and tags, and merging its release PR then deploys the app. Its tags don't start other workflows by default, so publish in the same run. It had no license file in December 2026; clear that before company use.
 
@@ -35,8 +35,8 @@ jobs:
     if: needs.tag.outputs.tags != '[]'
     strategy: { matrix: { release: "${{ fromJSON(needs.tag.outputs.tags) }}" } }
     permissions: { contents: write }
-    uses: t128n/deploy/.github/workflows/release-app.yml@main
+    uses: t128n/dep/.github/workflows/release-app.yml@main
     with: { app: billing, tag: "${{ matrix.release.tag }}", ref: "${{ matrix.release.commit }}" }
 ```
 
-A `ghe.com` tenant can't see this repository. Copy it into the tenant and change `t128n/deploy` in the workflows. This is untested.
+A `ghe.com` tenant can't see this repository. Copy it into the tenant and change `t128n/dep` in the workflows. This is untested.

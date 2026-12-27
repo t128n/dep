@@ -482,9 +482,9 @@ test "state from another version is named as such" {
 
 test "a tool travels from a PC to the server and into the app" {
     provide { std.sys.Host } { assert play("""
-        tools download node@22 22.11.0 => node-22.11.0-windows-x64.zip
-        tools install node => node@22.11.0
-        tools install node => node@22.11.0
+        tool download node@22 22.11.0 => node-22.11.0-windows-x64.zip
+        tool install node => node@22.11.0
+        tool install node => node@22.11.0
         file home/tools/node/22.11.0/files/node.exe = node@22.11.0
         file home/tools/node/22.11.0/files/lib/größe.js = node@22.11.0
         no home/tools/incoming
@@ -501,45 +501,95 @@ test "a tool travels from a PC to the server and into the app" {
 test "an app waits for its tool, and an update keeps the way back" {
     provide { std.sys.Host } { assert play("""
         publish 0.1.0 200 @node
-        poll => error: node@22 isn't installed here; run `dep tools download node@22`
-        tools download node@20 20.18.0
-        tools install node
+        poll => error: node@22 isn't installed here; run `dep tool download node@22`
+        tool download node@20 20.18.0
+        tool install node
         poll => error: node@22 isn't installed here
-        tools download node@22 22.9.0
-        tools install node
+        tool download node@22 22.9.0
+        tool install node
         poll => live 0.1.0
-        tools download node@22 22.2.0
-        tools install node@22.2.0
-        tools download node@22 22.11.0
-        tools install node@22
-        tools download node@22 22.10.0
-        tools install node@22.10.0
+        tool download node@22 22.2.0
+        tool install node@22.2.0
+        tool download node@22 22.11.0
+        tool install node@22
+        tool download node@22 22.10.0
+        tool install node@22.10.0
         publish 0.2.0 200 @node
         poll => live 0.2.0
         holds home/state/billing.4.json node@22.11.0
-        tools remove node@20.18.0 => removed
+        tool remove node@20.18.0 => removed
         rollback => live 0.1.0
         """) }
 }
 
 test "a tool that a deployment needs can't be removed" {
     provide { std.sys.Host } { assert play("""
-        tools download node@22 22.11.0
-        tools install node
+        tool download node@22 22.11.0
+        tool install node
         publish 0.1.0 200 @node
         poll => live
-        tools remove node@22.11.0 => error: node@22.11.0 is still used by a deployment of billing
-        tools remove node@22 => error: `node@22` isn't installed
+        tool remove node@22.11.0 => error: node@22.11.0 is still used by a deployment of billing
+        tool remove node@22 => error: `node@22` isn't installed
         """) }
 }
 
 test "tools that can't work are refused while downloading or installing" {
     provide { std.sys.Host } { assert play("""
-        tools download nope 1 => error: nope not found
-        tools download source-only 1.0 => error: source-only 1.0 holds no Windows program
-        tools install node => error: there's no zip of node in this folder
+        tool download nope 1 => error: nope not found
+        tool download source-only 1.0 => error: source-only 1.0 holds no Windows program
+        tool install node => error: there's no zip of node in this folder
         write sim/node-22.0.0-windows-x64.zip junk
-        tools install node => error: can't read the zip
+        tool install node => error: can't read the zip
         no home/tools/node
+        """) }
+}
+
+test "a rollback can name its version" {
+    provide { std.sys.Host } { assert play("""
+        config keep = 3
+        publish 0.1.0 200
+        poll => live
+        publish 0.2.0 200
+        poll => live
+        publish 0.3.0 200
+        poll => live
+        rollback 0.9.0 => error: there's no such deployment to go back to
+        rollback 0.3.0 => error: there's no such deployment to go back to
+        rollback 0.1.0 => live 0.1.0
+        rollback => error: there's no such deployment to go back to
+        rollback 0.2.0 => live 0.2.0
+        poll => idle
+        app 0.2.0
+        """) }
+}
+
+test "each version is kept once, so there's always another to go back to" {
+    provide { std.sys.Host } { assert play("""
+        publish 0.1.0 200
+        poll => live
+        publish 0.2.0 200
+        poll => live
+        rollback => live 0.1.0
+        unpin
+        poll => live 0.2.0
+        deploy => live 0.2.0
+        rollback => live 0.1.0
+        app 0.1.0
+        """) }
+}
+
+test "a secret that an app or a deployment needs can't be removed" {
+    provide { std.sys.Host } { assert play("""
+        secret set spare x
+        secret set account hunter2
+        secret list => account,billing-db,spare
+        secret remove spare => removed
+        secret remove spare => error: secret `spare` doesn't exist
+        secret remove billing-db => error: secret `billing-db` is still used by billing
+        config service.account = "x"; service.password = "secret:account"
+        publish 0.1.0 200
+        poll => live
+        config service.manager = "winsw"
+        secret remove account => error: secret `account` is still used by billing
         """) }
 }

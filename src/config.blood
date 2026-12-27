@@ -55,3 +55,10 @@ pub fn Config.validate(c: Config) fails { Error } {
     }
     if c.service.password.is_some() && c.service.account.is_none() { fail .Server("service.password needs service.account") }
 }
+
+pub fn Config.check_recipe(c: Config, r: Recipe) fails { Error } {
+    if c.service.manager is .Native && (r.command.any { word => word.contains("$${resources.") }) {
+        fail .Server("with service.manager = \"native\", pass `$${resources...}` in variables, not in the command")
+    }
+    if r.health is .None && c.health_timeout < STEADY { fail .Server("without a readinessProbe, health_timeout must be at least $STEADY") }
+}

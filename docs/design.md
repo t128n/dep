@@ -4,13 +4,20 @@ A `Session` is an app and its state, held under the app's lock. It runs one `Ope
 
 | File in `src/` | Holds |
 |---|---|
-| `session.blood` | What a poll, deploy, rollback and pin decide |
+| `session.blood` | What a poll, deploy, rollback and unpin decide |
 | `build.blood`, `volumes.blood` | Everything before the live app stops |
 | `switch.blood` | Stop, start, check, undo and pruning |
 | `config.blood`, `recipe.blood` | The server's settings and `score.yaml` |
 | `github.blood`, `releases.blood` | The release list, and which release to run |
-| `tools.blood` | Runtimes that an app needs, packed on a PC and installed on the server |
+| `tools.blood`, `secrets.blood` | What `dep tool` and `dep secret` manage, and who uses it |
 | `windows.blood`, `network.blood` | The services that reach outside, and `powershell.blood` behind the first |
+
+## Where a new feature belongs
+
+- **What the app is** goes into `score.yaml`: anything that's the same on every server. **Where and as whom it runs** goes into the app's settings, because whoever can publish a release must never choose an account, a path or a secret.
+- **Settings are policy, state is what happened.** `automatic` is a setting. A pin is state: only naming a version or a rollback sets it, and only `unpin` or a plain `deploy` clears it.
+- **Commands about an app** are plain verbs. **Commands about a thing** are `dep <thing> <verb>`, in the singular, and what can be added can be listed and removed. Nothing in use can be removed.
+- **The server only receives.** Building, resolving versions and choosing tools happen elsewhere.
 
 ## Rules to keep
 
@@ -22,6 +29,10 @@ Breaking one of these can lose data, leak a secret or leave an app down.
 - A rejection is saved before undoing, because undoing can fail for the same reason. If the save fails, undoing still goes ahead.
 - The end of an operation is saved before the cleanup. Otherwise a cleanup that keeps failing restarts the app at every poll.
 - `Error.Release` rejects a version for good. Use it only when trying again can't help.
+
+**Deployments**
+
+- Each version is kept once. A copy of the live version would push out the one to go back to.
 
 **App data**
 
@@ -59,12 +70,12 @@ Breaking one of these can lose data, leak a secret or leave an app down.
 |---|---|
 | `publish <version> <status> [files]` | Releases a zip whose health check answers `<status>` |
 | `withdraw <version>` | Removes a release |
-| `poll`, `deploy [version]`, `rollback`, `pin`, `unpin`, `import <folder>` | Runs the command |
+| `poll`, `deploy [version]`, `rollback [version]`, `unpin`, `import <folder>` | Runs the command |
 | `config <TOML>` | Rewrites the app's settings |
 | `app <version>` | Checks what the running service serves; `nothing` when it's down |
 | `file <path> = <text>`, `lacks <path> <text>`, `no <path>` | Checks a file |
 | `write <path> <text>`, `remove <path>` | Changes a file |
-| `tools download <tool> <version>`, `tools install <tool>`, `tools remove <tool>` | Runs the command, with `<version>` as mise's answer |
+| `tool download <tool> <version>`, `tool install <tool>`, `tool remove <tool>`, `secret set <name> <value>`, `secret list`, `secret remove <name>` | Runs the command, with `<version>` as mise's answer |
 | `holds <path> <text>` | Checks that a file contains a text |
 | `fail glitch <op> <n>` | The nth call of a Windows operation fails |
 | `fail cut <op> <n>` | The same, and everything fails until `reboot` |

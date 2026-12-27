@@ -1,18 +1,38 @@
 # dep
 
-dep deploys tagged GitHub releases to a Windows server. It polls GitHub, so the server needs no open port. Each app runs as a Windows service under a low-privilege account, and a release that fails its health check is replaced by the previous one.
+dep keeps apps on a Windows server at their newest GitHub release. It polls for tagged releases, runs each app as a Windows service, and brings the old version back when a new one fails.
 
-It's written in [Blood](https://blood-lang.org), which is early pre-alpha. Network traffic goes through Windows' own `curl.exe`, never through Blood's TLS.
+> **Not yet proven on Windows Server 2022.** The end-to-end test in `e2e/run.ps1` hasn't run yet. Don't deploy real apps until the `windows` CI job is green.
 
-> **Not yet proven on Windows Server 2022.** `e2e/run.ps1` tests services, accounts, permissions, folder links, DPAPI and the scheduled task, and it hasn't run yet. Don't deploy real apps until the `windows` CI job is green.
+**It does**
+
+- Deploy releases from github.com, `ghe.com` tenants and GitHub Enterprise Server, directly or through a proxy.
+- Run a migration first, check the app's health, and undo a deployment that fails or is interrupted.
+- Keep data, secrets, accounts and runtimes on the server, apart from releases.
+
+**It doesn't**
+
+- Build anything. A release is a tag and a zip; [how you make them](docs/releasing.md) is up to you.
+- Avoid downtime. An app is down for the seconds between stopping the old version and starting the new one.
+- Undo changes to data. A rollback restores code, so migrations must also work with the previous version.
+- Route traffic, issue certificates, balance load, or deploy to several servers together.
+- Protect against a compromised repository. Whoever can publish a release can run code on the server.
+
+## Who decides what
+
+| Where | Decides | Written by |
+|---|---|---|
+| The release | Which version exists, and its files | Your pipeline |
+| `score.yaml` in the zip | How the app runs: command, health check, volumes, migration, runtimes | The app's developers |
+| `C:\ProgramData\dep\apps\<app>.toml` | Which repository to follow, and the account, paths and secrets here | The server's administrator |
+
+The recipe can't choose an account or a path, because then whoever publishes a release could.
 
 ## Install
 
-In an administrator PowerShell, unpack a release of this repository or the artifact of a CI run, and run `.\install.ps1`. It locks down `C:\ProgramData\dep`, downloads a pinned WinSW and starts polling at boot. Run it again to upgrade.
+In an administrator PowerShell, unpack a release of this repository and run `.\install.ps1`. It locks down `C:\ProgramData\dep`, downloads a pinned WinSW and starts polling at boot. Run it again to upgrade.
 
-### Behind a proxy
-
-dep reaches GitHub through `HTTPS_PROXY`. Polling runs as SYSTEM, so set the variable for the whole server before you install:
+**Behind a proxy**, first set `HTTPS_PROXY` for the whole server, because polling runs as SYSTEM:
 
 ```powershell
 [Environment]::SetEnvironmentVariable('HTTPS_PROXY', 'http://proxy.acme.com:8080', 'Machine')
@@ -20,71 +40,63 @@ $env:HTTPS_PROXY = 'http://proxy.acme.com:8080'   # for this window
 ```
 
 - The proxy must allow `api.github.com`, `github.com` and `release-assets.githubusercontent.com`. For a tenant, allow `api.<tenant>.ghe.com` and the host its release downloads redirect to.
-- Set `NO_PROXY` the same way for hosts to reach directly, such as an internal GitHub Enterprise Server.
+- `NO_PROXY` works the same way, for example for an internal GitHub Enterprise Server.
 - If the proxy inspects HTTPS, its root certificate must be in Windows' machine store.
-- Every user and app on the server can read the variable, including a password in it. Use a proxy that needs none, or an account that's only good for this.
-- After changing it, run `install.ps1` again to restart polling.
+- Every user and app on the server can read these variables, including a password in them.
+- After a change, run `install.ps1` again.
 
 ## Add an app
 
-Save a read-only token (Contents: read), then create `C:\ProgramData\dep\apps\billing.toml`:
+Save a read-only token (Contents: read) as a secret, then create `C:\ProgramData\dep\apps\billing.toml`:
 
 ```powershell
 Read-Host -MaskInput | dep secret set github   # PowerShell 7
 ```
 
 ```toml
-host  = "acme.ghe.com"          # default: github.com
 repo  = "acme/billing"
-token = "secret:github"         # leave out for a public repository
 asset = "billing-{version}-windows-x64.zip"
+token = "secret:github"         # leave out for a public repository
 
-[resources.db]
+[resources.db]                  # values for the recipe's placeholders
 url = "secret:billing-db"
-
-[resources.uploads]
-path = "D:\\billing\\uploads"   # default: C:\apps\billing\data\uploads
 ```
 
-The next poll deploys the newest stable release. Later edits take effect on the next deployment; `dep deploy billing` starts one right away.
+The next poll deploys the newest stable release. Later edits take effect at the next deployment; `dep deploy billing` starts one right away. Check the file with `dep check billing.toml`.
 
 | Setting | Default | Meaning |
 |---|---|---|
+| `host` | `"github.com"` | A tenant such as `acme.ghe.com`, or your own server |
 | `tag` | `"v{version}"` | How tags are named |
-| `score` | the zip's `score.yaml` | Path of a recipe on the server, used instead |
-| `strip` | `0` | Leading folders to drop from paths in the zip |
+| `automatic` | `true` | Whether polls deploy; `dep deploy` always works |
 | `keep` | `3` | Deployments to keep for rollback |
 | `health_timeout`, `release_timeout` | `60`, `600` | Seconds to become healthy, and for the release command |
-| `automatic` | `true` | Whether polls deploy; `dep deploy` works either way |
+| `resources.<name>.path` | `C:\apps\<app>\data\<name>` | Where a volume lives; ordinary users must not be able to write to the folder around it |
+| `service.manager` | `"winsw"` | Or `nssm` or `native`, see below |
+| `service.name` | `"dep-<app>"` | The Windows service |
+| `service.account`, `service.password` | an account of its own | Such as `ACME\\svc-billing`; leave the password out for a gMSA |
+| `score`, `strip` | none, `0` | For zips made by others: a recipe on this server, and leading folders to drop |
 | `allow_missing_digest` | `false` | Accept an asset that GitHub has no SHA-256 for |
-
-## Choose the service manager and account
-
-```toml
-[service]
-manager  = "nssm"               # winsw (default), nssm or native
-name     = "BillingApi"         # default: dep-billing
-account  = "ACME\\svc-billing"  # default: an account of its own
-password = "secret:svc-billing" # leave out for a gMSA such as ACME\svc-billing$
-```
 
 | Manager | Runs | Needs |
 |---|---|---|
 | `winsw` | any program | nothing |
 | `nssm` | any program | `nssm.exe` in `C:\ProgramData\dep\bin` |
-| `native` | programs that are Windows services themselves | the app writes its own logs, and no `${resources...}` in `command` or `args`, which every user of the server can see |
+| `native` | programs that are Windows services themselves | the app writes its own logs, and takes secrets from variables only |
 
-The recipe can't choose these, because whoever publishes a release would then choose the account. Administrator accounts are refused, but membership through nested domain groups isn't detected. dep never takes over a service it didn't create. The release command always runs through WinSW, whichever manager runs the app.
+Administrator accounts are refused, but membership through nested domain groups isn't detected. dep never takes over a service it didn't create.
 
 ## The recipe
 
-`score.yaml` follows the [Score](https://score.dev) format:
+`score.yaml` follows the [Score](https://score.dev) format. dep refuses what it can't honour instead of ignoring it. Check the file with `dep check score.yaml`.
 
 ```yaml
 apiVersion: score.dev/v1b1
 metadata:
   name: billing
-  annotations: { dep/release-command: ./billing.exe migrate }
+  annotations:
+    dep/release-command: ./billing.exe migrate
+    dep/tools: node@22
 containers:
   app:
     image: "."                    # the files in the zip
@@ -97,57 +109,48 @@ resources:
   uploads: { type: volume }
 ```
 
-- **Volumes** outlive a deployment. Everything else in the app folder is read-only, except the folder in `DATA_DIR`. Files that the first release ships in a volume become its first content.
-- **The release command** runs before the old version stops. Make it safe to repeat. Rollback restores code, not data, so migrations must work with the previous version too.
+- **Volumes** outlive a deployment. The rest of the app's folder is read-only, except the folder in `DATA_DIR`. Files that the first release ships in a volume become its first content.
+- **`dep/release-command`** runs before the old version stops, always through WinSW. Make it safe to repeat.
+- **`dep/tools`** names runtimes from the server, separated by spaces.
 - **Without a `readinessProbe`**, an app is healthy once its service has run for 5 seconds.
-- Score features that dep can't honour are refused. Check a file with `dep check score.yaml`.
 
-[Publish releases](docs/releasing.md) from Go and npm repositories with the shared workflow, or any other way: a semver tag and a Windows zip are enough.
+### Runtimes
 
-## Install tools without internet access
-
-A server often can't download runtimes itself. Prepare them on a Windows PC that has internet access, this `dep.exe` and [mise](https://mise.jdx.dev):
+An app can bring its runtime in its zip, which needs nothing on the server, or share one that the administrator installs. To share one, prepare it on a Windows PC with internet access, `dep.exe` and [mise](https://mise.jdx.dev), then copy the zip to the server:
 
 ```powershell
-dep tools download node@22      # writes node-22.x.y-windows-x64.zip
+dep tool download node@22       # on the PC: writes node-22.x.y-windows-x64.zip
+dep tool install node           # on the server, in the folder with the zip
 ```
 
-Copy the zip to the server and install it from that folder:
-
-```powershell
-dep tools install node
-```
-
-Then name it in `score.yaml`. Separate several tools with spaces:
-
-```yaml
-metadata:
-  name: billing
-  annotations: { dep/tools: node@22 }
-```
-
-- mise finds the version, downloads the tool and checks it, so any tool in [its registry](https://mise.jdx.dev/registry.html) works if it has a Windows build with an `.exe` in its folder, `bin` or `Scripts`. That includes tools from aqua, such as `aqua:jqlang/jq`.
-- The app and its release command find the tool on their `PATH`. Apps can read tools but not change them.
-- `node@22` picks the newest 22.x on the server at each deployment. A deployment keeps its version, so a rollback brings the old one back.
-- An app whose tool is missing isn't touched. It deploys at a later poll, once the tool is installed.
-- `download` prints the zip's SHA-256. Compare it on the server with `Get-FileHash`.
-- `dep tools list` shows who uses what, and `dep tools remove node@22.11.0` refuses while a deployment needs it.
-
-The server itself still has to reach GitHub, directly or [through a proxy](#behind-a-proxy), to find releases.
-
-## Move an existing app
-
-dep won't adopt a folder that's already there. Before the first deployment, set `automatic = false`, stop the old app, and run `dep import billing uploads D:\old\uploads`. It copies and compares every file. Then run `dep deploy billing` and remove `automatic = false`. A custom `path` must sit in a folder that ordinary users can't write to.
+- mise finds, downloads and checks the tool. Anything in [its registry](https://mise.jdx.dev/registry.html) works if its Windows build has an `.exe` in its folder, `bin` or `Scripts`, also through aqua, such as `aqua:jqlang/jq`.
+- `node@22` means the newest installed 22.x at each deployment. A deployment keeps its version, so a rollback brings the old runtime back.
+- While a tool is missing, the running version stays, and the new one deploys at a poll after the tool is installed.
+- `download` prints the zip's SHA-256, to compare with `Get-FileHash` on the server.
 
 ## Operate
 
-Run `dep --help` for all commands. `status` shows what's live and where. `rollback <app>` and `deploy <app> <version>` stay on that version until `unpin <app>`. App logs are in `C:\apps\<app>\logs`. A version that fails is skipped until its asset or its settings on this server change, or you deploy it by name. A rollback uses the `health_timeout` its version was deployed with.
+| Command | Does |
+|---|---|
+| `dep status [app]` | Shows what's live, what it can roll back to and what was rejected |
+| `dep deploy <app> [version]` | Deploys now; naming a version pins it |
+| `dep rollback <app> [version]` | Goes back to a version still on the server, and pins it |
+| `dep unpin <app>` | Follows new releases again |
+| `dep logs <app>` | Shows the deploy log; the app's own logs are in `C:\apps\<app>\logs` |
+| `dep secret set`, `list`, `remove` | Manages encrypted settings |
+| `dep tool download`, `install`, `list`, `remove` | Manages runtimes |
+| `dep volume import <app> <volume> <folder>` | Fills a new volume with existing data |
+| `dep check <file>` | Validates a `score.yaml` or an app's settings |
 
-- Anyone who can publish a release can run code on the server. Protect the default branch and tags.
-- The digest check catches a damaged or swapped download, not a compromised repository.
+- A version that fails is skipped until its asset or its settings here change, or you deploy it by name.
+- Secrets and tools that something still uses can't be removed.
 - Secrets are encrypted for this machine. Service managers need them in plain text, in files and registry keys that only administrators and that app can read.
 
+**To move an existing app here**, set `automatic = false`, stop the old app, import its data with `dep volume import billing uploads D:\old\uploads`, run `dep deploy billing` and remove `automatic = false`.
+
 ## Develop
+
+dep is written in [Blood](https://blood-lang.org), which is early pre-alpha. Network traffic goes through Windows' own `curl.exe`, never through Blood's TLS.
 
 ```sh
 blood check --all-errors && blood lint src tests && blood test
@@ -155,4 +158,4 @@ node tools/comments.mjs
 node --test pack/pack.test.mjs tools/comments.test.mjs
 ```
 
-A comment is only allowed on a line with a URL, and `tools/comments.mjs` refuses the rest. [How dep works](docs/design.md) holds the reasons that code can't show.
+A comment is only allowed on a line with a URL. [How dep works](docs/design.md) holds the reasons that code can't show, and where a new feature belongs.

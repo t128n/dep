@@ -1,6 +1,6 @@
 namespace dep
 
-const VERSION: str = "0.4.0"
+const VERSION: str = "0.5.0"
 const LOG_LINES: u64 = 50
 
 @derive(cli.Command)
@@ -30,19 +30,14 @@ pub enum Command {
         @cli.Command(positional: true, help: "Defaults to the newest stable one")
         version: Option<str>
     }
-    @cli.Command(help: "Go back to an earlier deployment and pin it")
+    @cli.Command(help: "Go back to a version still on this server, and pin it")
     Rollback {
         @cli.Command(positional: true)
         app: str
         @cli.Command(positional: true, help: "Defaults to the one before the live one")
-        deployment: Option<u64>
+        version: Option<str>
     }
-    @cli.Command(help: "Stop automatic deploys")
-    Pin {
-        @cli.Command(positional: true)
-        app: str
-    }
-    @cli.Command(help: "Resume automatic deploys")
+    @cli.Command(help: "Follow new releases again after a rollback or a named deploy")
     Unpin {
         @cli.Command(positional: true)
         app: str
@@ -52,20 +47,13 @@ pub enum Command {
         @cli.Command(positional: true)
         app: str
     }
-    @cli.Command(help: "Manage secrets")
+    @cli.Command(help: "Manage encrypted settings such as tokens")
     Secret { action: SecretCommand }
-    @cli.Command(help: "Carry runtimes such as node to a server without internet access")
-    Tools { action: ToolsCommand }
-    @cli.Command(help: "Create a volume from existing data")
-    Import {
-        @cli.Command(positional: true)
-        app: str
-        @cli.Command(positional: true)
-        volume: str
-        @cli.Command(positional: true)
-        folder: str
-    }
-    @cli.Command(help: "Validate a score.yaml")
+    @cli.Command(help: "Carry runtimes such as node to this server")
+    Tool { action: ToolCommand }
+    @cli.Command(help: "Manage the folders that outlive a deployment")
+    Volume { action: VolumeCommand }
+    @cli.Command(help: "Validate a score.yaml, or an app's settings in a .toml")
     Check {
         @cli.Command(positional: true)
         file: str
@@ -73,7 +61,7 @@ pub enum Command {
 }
 
 @derive(cli.Command)
-pub enum ToolsCommand {
+pub enum ToolCommand {
     @cli.Command(help: "On a Windows PC with internet access and mise: pack a tool into a zip")
     Download {
         @cli.Command(positional: true, help: "Such as node@22, or any other tool that mise knows")
@@ -94,9 +82,29 @@ pub enum ToolsCommand {
 }
 
 @derive(cli.Command)
+pub enum VolumeCommand {
+    @cli.Command(help: "Fill a new volume with existing data")
+    Import {
+        @cli.Command(positional: true)
+        app: str
+        @cli.Command(positional: true, help: "The resource's name, such as uploads")
+        volume: str
+        @cli.Command(positional: true)
+        folder: str
+    }
+}
+
+@derive(cli.Command)
 pub enum SecretCommand {
     @cli.Command(help: "Encrypt a secret read from stdin")
     Set {
+        @cli.Command(positional: true)
+        name: str
+    }
+    @cli.Command(help: "Show the secrets' names and who uses them")
+    List
+    @cli.Command(help: "Remove a secret that no app uses")
+    Remove {
         @cli.Command(positional: true)
         name: str
     }
@@ -134,27 +142,27 @@ fn execute(command: Command) -> u8 needs { Machine, Mise } fails { Error } {
             code
         }
         .Deploy { app, version } => { let a = App.find(app)?; exit_code(a, try locked<Error>(a) { mut s => s.deploy_version(version)? }) }
-        .Rollback { app, deployment } => { let a = App.find(app)?; exit_code(a, try locked<Error>(a) { mut s => s.rollback(deployment)? }) }
-        .Pin { app } => { let a = App.find(app)?; exit_code(a, try locked<Error>(a) { mut s => s.pin()? }) }
+        .Rollback { app, version } => { let a = App.find(app)?; exit_code(a, try locked<Error>(a) { mut s => s.rollback(version)? }) }
         .Unpin { app } => { let a = App.find(app)?; exit_code(a, try locked<Error>(a) { mut s => s.unpin()? }) }
-        .Import { app, volume, folder } => { let a = App.find(app)?; exit_code(a, try locked<Error>(a) { mut s => s.import_volume(volume, folder)? }) }
+        .Volume { action: .Import { app, volume, folder } } => { let a = App.find(app)?; exit_code(a, try locked<Error>(a) { mut s => s.import_volume(volume, folder)? }) }
         .Logs { app } => {
             let lines = read_file(App.find(app)?.log_file())?.lines()
             let from = lines.len() - std.num.min(lines.len(), LOG_LINES)
             print("${std.text.join(lines.slice(from, lines.len()), "\n")}\n")?
             0
         }
-        .Tools { action } => { tools(action)?; 0 }
-        .Secret { action: .Set { name } } => { set_secret(name)?; 0 }
+        .Tool { action } => { run_tool(action)?; 0 }
+        .Secret { action } => { run_secret(action)?; 0 }
         .Check { file } => {
-            let _ = Recipe.parse(read_file(file)?) catch { e => fail .Server("$file: ${e.message()}") }
+            let text = read_file(file)?
+            try { if file.ends_with(".toml") { let _ = Config.parse(text)? } else { let _ = Recipe.parse(text)? } } catch { e => fail .Server("$file: ${e.message()}") }
             print("$file is valid\n")?
             0
         }
     }
 }
 
-fn tools(action: ToolsCommand) needs { Machine, Mise } fails { Error } {
+fn run_tool(action: ToolCommand) needs { Machine, Mise } fails { Error } {
     match action {
         .Download { tool } => {
             if !std.sys.host_is_windows() { fail .Server("run this on Windows, so that mise fetches the Windows build") }
@@ -162,13 +170,10 @@ fn tools(action: ToolsCommand) needs { Machine, Mise } fails { Error } {
                 fail .Server("this PC has an ARM processor; set MISE_ARCH=x64 first")
             }
             let archive = download_tool(tool, ".")?
-            print("$archive\nsha256 ${file_sha256(under(".", archive))?}\nCopy it to the server and run `dep tools install` there.\n")?
+            print("$archive\nsha256 ${file_sha256(under(".", archive))?}\nCopy it to the server and run `dep tool install` there.\n")?
         }
         .Install { tool } => print("${install_tool(home(), tool, ".")?.label()} is installed\n")?
-        .List => for t in installed_tools(home())? {
-            let users = tool_users(t.label())?
-            print("${t.label()}${if users.is_empty() { "" } else { ", used by ${std.text.join(users, ", ")}" }}\n")?
-        }
+        .List => for t in installed_tools(home())? { print_with_users(t.label(), tool_users(t.label())?)? }
         .Remove { tool } => remove_tool(home(), tool)?
     }
 }
@@ -179,13 +184,23 @@ fn init() needs { Machine } fails { Error } {
     if !exists(apps_folder())? { Windows.secure(apps_folder(), .None)? }
 }
 
-fn set_secret(name: str) needs { Machine } fails { Error } {
+fn run_secret(action: SecretCommand) needs { Machine } fails { Error } {
+    match action {
+        .Set { name } => set_secret(home(), name, read_stdin()?)?
+        .List => for name in secret_names(home())? { print_with_users(name, secret_users(name)?)? }
+        .Remove { name } => remove_secret(home(), name)?
+    }
+}
+
+fn print_with_users(name: str, users: Vec<str>) needs { std.sys.Stdio } fails { Error } {
+    print(if users.is_empty() { "$name\n" } else { "$name, used by ${std.text.join(users, ", ")}\n" })?
+}
+
+fn read_stdin() -> str needs { std.sys.Stdio } fails { Error } {
     let input = std.bytes.Bytes.new()
     while (std.sys.Stdio.read_in(mut input) catch { e => fail Error.from_io(e) }) > 0 {}
     let text = input.to_str() catch { std.Malformed { .. } => fail .Server("stdin isn't UTF-8 text") }
-    let value = text.trim_matches("\u{feff}\r\n")
-    if !is_valid_name(name) || value.is_empty() { fail .Server("a secret needs a value, and a name of a-z, 0-9 and `-`") }
-    save_file(under(home(), "secrets/$name"), Windows.encrypt(value)?)?
+    text.trim_matches("\u{feff}\r\n")
 }
 
 fn selected(name: Option<str>) -> Vec<App> needs { std.sys.Env, std.sys.Fs } fails { Error } {
@@ -218,7 +233,12 @@ fn App.describe(a: App) -> str needs { std.sys.Fs } fails { Error } {
     let out = "${a.name}: nothing live"
     if state.live is .Some(d) { out = "${a.name}: ${d.version} in ${a.deployment_folder(d.id)}, service ${a.record(d.id)?.service.name}" }
     if state.pinned is .Some(version) { out.push(", pinned to $version") }
+    if !(a.config()?.automatic) { out.push(", automatic = false") }
     if state.in_progress is .Some(op) { out.push(", ${op.target.version} in progress at ${op.stage.name()}") }
+    if state.live is .Some(live) {
+        let others = [d.version.clone() for d in state.history if d.id != live.id]
+        if !others.is_empty() { out.push("\n  can roll back to ${std.text.join(others, ", ")}") }
+    }
     for r in state.rejected { out.push("\n  rejected ${r.version} at ${r.stage.name()}: ${r.reason}") }
     "$out\n"
 }

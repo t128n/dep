@@ -37,6 +37,8 @@ pub fn Tool.Request.parse(text: str) -> Tool.Request fails { Error } {
     Tool.Request { name, version, source }
 }
 
+fn Tool.Request.label(r: Tool.Request) -> str { if r.version.is_empty() { r.name.clone() } else { "${r.name}@${r.version}" } }
+
 fn is_version(text: str) -> bool { only_has(text, "-_.+") && !text.starts_with(".") && !text.ends_with(".") }
 
 fn Tool.Request.accepts(r: Tool.Request, version: str) -> bool {
@@ -85,7 +87,7 @@ pub fn install_tool(home: str, text: str, from: str) -> Tool needs { std.sys.Fs,
     Windows.secure(incoming, .None)?
     unzip(archive, incoming, 0)?
     let tool = load<Tool>(under(incoming, "tool.json"))?
-    if !is_valid_name(tool.name) || !is_version(tool.version) { fail .Server("$archive isn't a tool made by `dep tools download`") }
+    if !is_valid_name(tool.name) || !is_version(tool.version) { fail .Server("$archive isn't a tool made by `dep tool download`") }
     for path in tool.paths { if !path.is_empty() { let _ = safe_relative(path)? } }
     let folder = under(tools, "${tool.name}/${tool.version}")
     if exists(folder)? { remove_folder(incoming)? }
@@ -104,7 +106,7 @@ fn find_bundle(r: Tool.Request, from: str) -> str needs { std.sys.Fs } fails { E
         let version = std.text.strip_suffix(rest, BUNDLE) catch { NotFound {} => continue }
         if r.accepts(version) && (best.is_empty() || is_newer(version, best)) { best = version }
     }
-    if best.is_empty() { fail .Server("there's no zip of ${if r.version.is_empty() { r.name.clone() } else { "${r.name}@${r.version}" }} in this folder; make one with `dep tools download`") }
+    if best.is_empty() { fail .Server("there's no zip of ${r.label()} in this folder; make one with `dep tool download`") }
     under(from, "${r.name}-$best$BUNDLE")
 }
 
@@ -132,8 +134,7 @@ pub fn find_tools(home: str, requests: Vec<Tool.Request>) -> Vec<Tool> needs { s
             let is_better = if best is .Some(b) { is_newer(t.version, b.version) } else { true }
             if is_better { best = .Some(t.clone()) }
         }
-        let wanted = if r.version.is_empty() { r.name.clone() } else { "${r.name}@${r.version}" }
-        out.push(best ?? fail .Server("$wanted isn't installed here; run `dep tools download $wanted` on a PC with internet access, then `dep tools install` on this server"))
+        out.push(best ?? fail .Server("${r.label()} isn't installed here; run `dep tool download ${r.label()}` on a PC with internet access, then `dep tool install` on this server"))
     }
     out
 }
@@ -146,17 +147,12 @@ pub fn program_folders(tools: Vec<Tool>) -> Vec<str> {
 
 pub fn tool_users(label: str) -> Vec<str> needs { std.sys.Env, std.sys.Fs } fails { Error } {
     let out: Vec<str> = []
-    for a in App.all()? {
-        let state = State.load(a.state_file())?
-        let ids = [d.id for d in state.history]
-        if state.in_progress is .Some(op) { if exists(a.record_file(op.target.id))? { ids.push(op.target.id) } }
-        for id in ids { if a.record(id)?.tools.contains(label) && !out.contains(a.name) { out.push(a.name.clone()) } }
-    }
+    for a in App.all()? { if (a.deployments_on_disk()?.any { d => d.tools.contains(label) }) { out.push(a.name.clone()) } }
     out
 }
 
 pub fn remove_tool(home: str, label: str) needs { std.sys.Env, std.sys.Fs } fails { Error } {
-    let tool = installed_tools(home)?.find { t => t.label() == label } ?? fail .Server("`$label` isn't installed; `dep tools list` shows what is")
+    let tool = installed_tools(home)?.find { t => t.label() == label } ?? fail .Server("`$label` isn't installed; `dep tool list` shows what is")
     let users = tool_users(label)?
     if !users.is_empty() { fail .Server("$label is still used by a deployment of ${std.text.join(users, ", ")}") }
     remove_folder(tool.folder)?
