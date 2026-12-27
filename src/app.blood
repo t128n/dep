@@ -45,6 +45,11 @@ pub fn App.config(a: App) -> Config needs { std.sys.Fs } fails { Error } {
     config
 }
 
+pub fn App.settings_sha256(a: App, config: Config) -> str needs { std.sys.Fs } fails { Error } {
+    let score = if config.score is .Some(path) { read_file(path)? } else { "" }
+    text_sha256("${read_file(a.config_file())?}\0$score")
+}
+
 pub fn App.record(a: App, id: u64) -> Deployment needs { std.sys.Fs } fails { Error } { load<Deployment>(a.record_file(id))? }
 
 pub fn App.reveal(a: App, value: str) -> str needs { std.sys.Fs, Windows } fails { Error } {

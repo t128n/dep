@@ -24,7 +24,7 @@ pub fn decode_settings<T: std.Json>(settings: std.json.Value) -> T fails { Error
     std.json.decode<T>(std.json.encode(settings)) catch { std.json.Bad { field, expected, .. } => {
         let key = field ?? "the file"
         if expected == "a known field" { fail .Release("`$key` isn't a setting dep knows") }
-        let wanted = match expected { "str" => "text", "u64" => "a whole number", "Manager" => "winsw, nssm or native", _ => expected }
+        let wanted = match expected { "str" => "text", "u64" => "a whole number", "bool" => "true or false", "Manager" => "winsw, nssm or native", _ => "in the right form" }
         fail .Release("`$key` is missing or isn't $wanted")
     } }
 }

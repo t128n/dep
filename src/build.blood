@@ -21,11 +21,14 @@ pub fn Session.build(mut s: Session, config: Config, c: Candidate) needs { Machi
     if config.service.manager is .Native && (raw.command.any { word => word.contains("$${resources.") }) {
         fail .Server("with service.manager = \"native\", pass `$${resources...}` in variables, not in the command")
     }
+    if raw.health is .None && config.health_timeout < STEADY {
+        fail .Server("without a readinessProbe, health_timeout must be at least $STEADY")
+    }
     let recipe = raw.fill(s.app.values(config, raw.name)?)?
     let service = s.app.service(config, recipe, folder)?
     save(s.app.record_file(id), Deployment {
         id, version: c.version.to_str(), source
-        score_sha256: text_sha256(score), config_sha256: text_sha256(read_file(s.app.config_file())?)
+        score_sha256: text_sha256(score), settings_sha256: s.app.settings_sha256(config)?
         created: std.time.format_rfc3339(std.sys.Clock.wall()), links: recipe.volumes.keys()
         health: recipe.health.clone(), health_timeout: config.health_timeout, service: service.clone()
     })?
@@ -88,7 +91,9 @@ fn find_program(folder: str, program: str) -> str needs { std.sys.Fs } fails { E
 
 fn App.run_release_command(a: App, like: Service, timeout: u64) needs { Machine } fails { Error } {
     let once = Service { name: a.release_service(), manager: .Winsw, automatic: false, ..like.clone() }
-    for action in [Service.Action.Stop, .Apply, .Start] { a.control(action, once)? }
+    a.control(.Stop, once)?
+    a.apply(once)?
+    a.control(.Start, once)?
     let status = Service.Status.Pending
     let has_ended = wait_until<Error>(timeout) {
         status = Windows.status(a, once)?
@@ -104,6 +109,12 @@ fn App.run_release_command(a: App, like: Service, timeout: u64) needs { Machine 
 }
 
 pub fn Session.preflight(s: Session, id: u64) needs { std.sys.Fs, Windows } fails { Error } {
-    s.app.check_service(s.app.record(id)?.service)?
-    if s.state.live is .Some(live) { s.app.control(.Check, s.app.record(live.id)?.service)? }
+    let next = s.app.record(id)?.service
+    s.app.check_service(next)?
+    let .Some(live) = s.state.live else { return }
+    let current = s.app.record(live.id)?.service
+    s.app.control(.Check, current)?
+    if is_same_name(current.name, next.name) && current.account != next.account {
+        let _ = s.app.reveal_option(current.password) catch { e => fail .Server("${e.message()}; the way back to ${live.version} needs it") }
+    }
 }

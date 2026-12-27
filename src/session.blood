@@ -28,7 +28,7 @@ pub fn App.github(a: App, config: Config) -> GitHub needs { std.sys.Fs, Windows 
 pub fn Session.poll(mut s: Session) -> Outcome needs { Machine } fails { Error } {
     let config = s.app.config()?
     if s.state.pinned.is_some() || !config.automatic { return .Idle }
-    let c = planned(s.releases(config)?, config, s.state) ?? return .Idle
+    let c = planned(s.releases(config)?, config, s.state, s.app.settings_sha256(config)?) ?? return .Idle
     s.deploy(config, c, .None)?
 }
 
@@ -44,7 +44,7 @@ fn Session.deploy(mut s: Session, config: Config, c: Candidate, pin: Option<str>
     let target = Deployment.Ref { id: s.state.next_id, version: c.version.to_str() }
     s.state.next_id += 1
     s.state.in_progress = .Some(Operation {
-        kind: .Deploy { digest: c.asset.digest.clone() }, target, previous: s.state.live.clone(), stage: .DownloadBundle, pin: pin.clone()
+        kind: .Deploy { digest: c.asset.digest.clone(), settings: s.app.settings_sha256(config)? }, target, previous: s.state.live.clone(), stage: .DownloadBundle, pin: pin.clone()
     })
     let outcome = s.conclude(try {
         s.build(config, c)?
@@ -61,7 +61,7 @@ pub fn Session.rollback(mut s: Session, id: Option<u64>) -> Outcome needs { Mach
     let target = earlier[earlier.len() - 1].clone()
     s.preflight(target.id)?
     s.state.in_progress = .Some(Operation {
-        kind: .Rollback, pin: .Some(target.version.clone()), target, previous: .Some(live), stage: .ApplicationStop
+        kind: .Rollback, pin: .Some(target.version.clone()), target, previous: .Some(live), stage: .AfterInstall
     })
     s.conclude(try s.switch())?
 }

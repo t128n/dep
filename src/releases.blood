@@ -43,13 +43,13 @@ pub fn requested(releases: Vec<Release>, config: Config, version: Option<str>) -
     newest(candidates(releases, config).filter { c => if version is .Some(v) { c.version.to_str() == v } else { is_stable(releases, c) } })
 }
 
-pub fn planned(releases: Vec<Release>, config: Config, state: State) -> Option<Candidate> {
-    let c = newest(candidates(releases, config).filter { c => is_stable(releases, c) && !state.has_rejected(c) })?
+pub fn planned(releases: Vec<Release>, config: Config, state: State, settings: str) -> Option<Candidate> {
+    let c = newest(candidates(releases, config).filter { c => is_stable(releases, c) && !state.has_rejected(c, settings) })?
     let .Some(live) = state.live else { return .Some(c) }
     let current = semver.Version.parse(live.version) catch { semver.Error { .. } => return .Some(c) }
     if c.version.cmp_precedence(current) is .Greater { .Some(c) } else { .None }
 }
 
-fn State.has_rejected(s: State, c: Candidate) -> bool {
-    s.rejected.any { r => r.version == c.version.to_str() && r.digest == c.asset.digest }
+fn State.has_rejected(s: State, c: Candidate, settings: str) -> bool {
+    s.rejected.any { r => r.version == c.version.to_str() && r.digest == c.asset.digest && r.settings == settings }
 }

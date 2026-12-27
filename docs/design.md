@@ -18,7 +18,7 @@ Breaking one of these can lose data, leak a secret or leave an app down.
 **Crashes**
 
 - A stage is saved before its work starts, so a crash is always found at or before the damage.
-- A rejection is saved before undoing, because undoing can fail for the same reason.
+- A rejection is saved before undoing, because undoing can fail for the same reason. If the save fails, undoing still goes ahead.
 - The end of an operation is saved before the cleanup. Otherwise a cleanup that keeps failing restarts the app at every poll.
 - `Error.Release` rejects a version for good. Use it only when trying again can't help.
 
@@ -33,7 +33,7 @@ Breaking one of these can lose data, leak a secret or leave an app down.
 
 - The wrappers are shared by all deployments of an app, so a service only changes while it's stopped.
 - dep only touches services that run something from the app's own folder.
-- A password that can't be opened isn't sent when going back to an old version. Windows still has it.
+- A password that can't be opened stops a switch, but not the way back. Windows still has the password if the account is the same, and `preflight` insists on the old one if it isn't.
 - The release command always runs through WinSW, which reports its exit code.
 - An app counts as healthy only while its service runs. Another program on the port could answer for it.
 

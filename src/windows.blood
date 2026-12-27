@@ -49,9 +49,20 @@ pub enum Service.Status {
     Failed
 }
 
-pub fn App.control(a: App, action: Service.Action, s: Service) needs { std.sys.Fs, Windows } fails { Error } {
-    let password = (try a.reveal_option(s.password)).ok() ?? .None
-    Windows.control(a, action, Service { password, ..s.clone() })?
+pub fn App.control(a: App, action: Service.Action, s: Service) needs { Windows } fails { Error } {
+    Windows.control(a, action, Service { password: .None, ..s.clone() })?
+}
+
+pub fn App.apply(a: App, s: Service) needs { std.sys.Fs, Windows } fails { Error } {
+    Windows.control(a, .Apply, Service { password: a.reveal_option(s.password)?, ..s.clone() })?
+}
+
+pub fn App.reapply(a: App, s: Service) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, Windows } fails { Error } {
+    let password = a.reveal_option(s.password) catch { e => {
+        a.say("${e.message()}; trying the password Windows has for ${s.name}")
+        .None
+    } }
+    Windows.control(a, .Apply, Service { password, ..s.clone() })?
 }
 
 pub fn App.check_service(a: App, s: Service) needs { std.sys.Fs, Windows } fails { Error } {

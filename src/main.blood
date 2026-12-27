@@ -101,8 +101,14 @@ fn execute(command: Command) -> u8 needs { Machine, std.sys.Env } fails { Error 
             code
         }
         .Status { app } => {
-            for a in selected(app)? { print(a.describe()?)? }
-            0
+            let code: u8 = 0
+            for a in selected(app)? {
+                print(a.describe() catch { e => {
+                    code = 1
+                    "${a.name}: ${e.message()}\n"
+                } })?
+            }
+            code
         }
         .Deploy { app, version } => { let a = App.find(app)?; exit_code(a, try locked<Error>(a) { mut s => s.deploy_version(version)? }) }
         .Rollback { app, deployment } => { let a = App.find(app)?; exit_code(a, try locked<Error>(a) { mut s => s.rollback(deployment)? }) }
@@ -183,7 +189,7 @@ pub fn backoff_seconds(failures: u64) -> u64 {
 
 fn run(seconds: u64) needs { Machine, std.sys.Env } fails { Error } {
     if seconds < 10 || seconds > ONE_DAY { fail .Server("the interval must be 10 to $ONE_DAY seconds") }
-    print("dep $VERSION polling every $seconds seconds\n")?
+    let _ = (try print("dep $VERSION polling every $seconds seconds\n")).ok()
     let backoffs: Map<str, Backoff> = Map.new()
     while true {
         let apps = App.all() catch { e => {

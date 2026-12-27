@@ -20,13 +20,15 @@ pub fn Session.ensure_volume(mut s: Session, path: str, seed: Option<str>) -> bo
     if is_known && !exists(building)? {
         fail .Server("volume $path is missing; put it back, or remove it from ${s.app.state_file()} to start empty")
     }
+    if is_known {
+        s.state.volumes.retain { known => known != path }
+        s.save()?
+    }
     remove_folder(building)?
     if !exists(above(path))? { Windows.secure(above(path), .None)? }
     Windows.secure(building, .None)?
-    if !is_known {
-        s.state.volumes.push(path.clone())
-        s.save()?
-    }
+    s.state.volumes.push(path.clone())
+    s.save()?
     if seed is .Some(from) { copy_folder(from, building)? }
     Windows.grant(building, s.app.group())?
     std.sys.Fs.rename(building, path) catch { e => fail Error.from_io(e) }

@@ -95,7 +95,7 @@ dep won't adopt a folder that's already there. Before the first deployment, set 
 
 ## Operate
 
-Run `dep --help` for all commands. `status` shows what's live and where. `rollback <app>` and `deploy <app> <version>` stay on that version until `unpin <app>`. App logs are in `C:\apps\<app>\logs`. A version that fails is skipped until its asset changes or you deploy it by name.
+Run `dep --help` for all commands. `status` shows what's live and where. `rollback <app>` and `deploy <app> <version>` stay on that version until `unpin <app>`. App logs are in `C:\apps\<app>\logs`. A version that fails is skipped until its asset or its settings on this server change, or you deploy it by name. A rollback uses the `health_timeout` its version was deployed with.
 
 - Anyone who can publish a release can run code on the server. Protect the default branch and tags.
 - The digest check catches a damaged or swapped download, not a compromised repository.

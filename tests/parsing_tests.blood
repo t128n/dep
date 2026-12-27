@@ -67,7 +67,7 @@ fn release(tag: str, prerelease: bool, digest: str) -> Release {
 }
 
 fn planned_version(releases: Vec<Release>, state: State) -> str fails { Error } {
-    match planned(releases, Config.parse(REPO)?, state) { .Some(c) => c.version.to_str(), .None => "nothing" }
+    match planned(releases, Config.parse(REPO)?, state, "s") { .Some(c) => c.version.to_str(), .None => "nothing" }
 }
 
 test "the newest stable release that's complete and hasn't failed is planned" {
@@ -79,9 +79,10 @@ test "the newest stable release that's complete and hasn't failed is planned" {
     ]
     assert planned_version(all, State {})? == "0.10.0"
     for version in ["0.10.0", "0.11.0", "1.0.0"] { assert planned_version(all, State { live: .Some(Deployment.Ref { id: 1, version: version.clone() }) })? == "nothing" }
-    let failed = Rejection { version: "0.10.0", digest: .Some("b"), stage: .Install, reason: "" }
+    let failed = Rejection { version: "0.10.0", digest: .Some("b"), stage: .Install, reason: "", settings: "s" }
     assert planned_version(all, State { rejected: [failed.clone()] })? == "0.2.0"
-    assert planned_version(all, State { rejected: [Rejection { digest: .Some("old build"), ..failed }] })? == "0.10.0"
+    assert planned_version(all, State { rejected: [Rejection { digest: .Some("old build"), ..failed.clone() }] })? == "0.10.0"
+    assert planned_version(all, State { rejected: [Rejection { settings: "old settings", ..failed }] })? == "0.10.0"
     let tag = if requested(all, Config.parse(REPO)?, .Some("0.12.0-rc.1")) is .Some(c) { c.tag.clone() } else { "none" }
     assert tag == "v0.12.0-rc.1"
 }

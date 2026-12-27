@@ -385,3 +385,97 @@ test "a version that can't start is rejected, not tried again" {
         poll => idle
         """) }
 }
+
+test "a password that can't be opened never counts against the release" {
+    for n in 1..6 {
+        provide { std.sys.Host } { assert play("""
+            write home/secrets/account sealed:hunter2
+            publish 0.1.0 200
+            poll => live
+            config service.account = "x"; service.password = "secret:account"
+            publish 0.2.0 200
+            fail glitch decrypt $n
+            deploy
+            poll
+            app 0.2.0
+            lacks home/state/billing.json "reason"
+            """) }
+    }
+}
+
+test "a sick version is taken down even when its rejection can't be saved" {
+    for n in 1..10 {
+        provide { std.sys.Host } { assert play("""
+            publish 0.1.0 200
+            poll => live
+            publish 0.2.0 500
+            fail glitch save $n
+            poll
+            app 0.1.0
+            """) }
+    }
+}
+
+test "a new account waits until the old password is there for the way back" {
+    provide { std.sys.Host } { assert play("""
+        write home/secrets/old sealed:one
+        write home/secrets/new sealed:two
+        config service.account = "x"; service.password = "secret:old"
+        publish 0.1.0 200
+        poll => live
+        config service.account = "y"; service.password = "secret:new"
+        remove home/secrets/old
+        write sim/starts none
+        publish 0.2.0 500
+        poll => error: secret `old` doesn't exist
+        app 0.1.0
+        write home/secrets/old sealed:one
+        poll => failed
+        app 0.1.0
+        """) }
+}
+
+test "a volume that failed twice is built the third time" {
+    provide { std.sys.Host } { assert play("""
+        publish 0.1.0 200 uploads/b.txt
+        write sim/disk-full yes
+        poll => error
+        remove sim/disk-full
+        fail cut secure 2
+        poll => error
+        reboot
+        poll => live
+        file apps/billing/data/uploads/b.txt = from
+        """) }
+}
+
+test "new settings lift a rejection" {
+    provide { std.sys.Host } { assert play("""
+        config strip = 5
+        publish 0.1.0 200
+        poll => failed
+        poll => idle
+        config strip = 0
+        poll => live 0.1.0
+        """) }
+}
+
+test "a switch that can't be recorded never restarts the live app" {
+    provide { std.sys.Host } { assert play("""
+        publish 0.1.0 200
+        poll => live
+        publish 0.2.0 200
+        fail glitch save 4
+        poll => error
+        lacks home/logs/billing.log restoring
+        app 0.1.0
+        """) }
+}
+
+test "state from another version is named as such" {
+    provide { std.sys.Host } { assert play("""
+        publish 0.1.0 200
+        write home/state/billing.json {"schema":2,"in_progress":{"creates":true}}
+        poll => error: home/state/billing.json was written by another version
+        """) }
+}

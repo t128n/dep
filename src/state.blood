@@ -19,7 +19,7 @@ pub struct Deployment {
     pub version: str
     pub source: Deployment.Source
     pub score_sha256: str
-    pub config_sha256: str
+    pub settings_sha256: str
     pub created: str
     pub links: Vec<str>
     pub health: Option<Health>
@@ -43,10 +43,10 @@ pub struct Operation {
 }
 
 @derive(std.Json)
-pub enum Operation.Kind { Deploy { digest: Option<str> }, Rollback }
+pub enum Operation.Kind { Deploy { digest: Option<str>, settings: str }, Rollback }
 
 @derive(std.Json)
-pub struct Rejection { pub version: str, pub digest: Option<str>, pub stage: Stage, pub reason: str }
+pub struct Rejection { pub version: str, pub digest: Option<str>, pub settings: str, pub stage: Stage, pub reason: str }
 
 const SCHEMA: u64 = 3
 
@@ -62,9 +62,11 @@ pub struct State {
     pub rejected: Vec<Rejection> = []
 }
 
+@derive(std.Json, Copy)
+struct State.Version { schema: u64 }
+
 pub fn State.load(path: str) -> State needs { std.sys.Fs } fails { Error } {
     if !exists(path)? { return State {} }
-    let state = load<State>(path)?
-    if state.schema != SCHEMA { fail .Server("$path was written by another version of dep") }
-    state
+    if load<State.Version>(path)?.schema != SCHEMA { fail .Server("$path was written by another version of dep") }
+    load<State>(path)?
 }

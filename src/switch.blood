@@ -3,8 +3,8 @@ namespace dep
 pub fn Session.enter(mut s: Session, stage: Stage) -> Operation needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { Error } {
     let op = s.state.in_progress.clone() ?? fail .Server("no operation in progress")
     op.stage = stage
+    save(s.app.state_file(), State { in_progress: .Some(op.clone()), ..s.state.clone() })?
     s.state.in_progress = .Some(op.clone())
-    s.save()?
     s.app.say("[${op.target.id}] ${stage.name()} ${op.target.version}")
     op
 }
@@ -14,7 +14,8 @@ pub fn Session.switch(mut s: Session) needs { Machine } fails { Error } {
     let target = s.app.record(op.target.id)?
     if op.previous is .Some(previous) { s.app.control(.Stop, s.app.record(previous.id)?.service)? }
     let _ = s.enter(.ApplicationStart)?
-    for action in [Service.Action.Stop, .Apply] { s.app.control(action, target.service)? }
+    s.app.control(.Stop, target.service)?
+    s.app.apply(target.service)?
     s.app.control(.Start, target.service) catch { e => fail e.on_release() }
     let _ = s.enter(.ValidateService)?
     s.app.wait_until_healthy(target)?
@@ -38,9 +39,9 @@ pub fn Session.conclude(mut s: Session, result: Result<(), Error>) -> Outcome ne
         s.undo()?
         fail e.clone()
     }
-    if op.kind is .Deploy { digest } {
-        s.state.rejected.push(Rejection { version, digest: digest.clone(), stage: op.stage, reason: reason.clone() })
-        s.save()?
+    if op.kind is .Deploy { digest, settings } {
+        s.state.rejected.push(Rejection { version, digest: digest.clone(), settings: settings.clone(), stage: op.stage, reason: reason.clone() })
+        s.save() catch { e => s.app.say("can't save the rejection yet: ${e.message()}") }
     }
     s.undo()?
     .Failed { reason: reason.clone() }
@@ -65,7 +66,10 @@ fn App.restore(a: App, op: Operation) needs { Machine } fails { Error } {
         return
     }
     a.say("restoring ${previous.version} from deployment ${previous.id}")
-    for action in [Service.Action.Stop, .Apply, .Start] { a.control(action, a.record(previous.id)?.service)? }
+    let service = a.record(previous.id)?.service
+    a.control(.Stop, service)?
+    a.reapply(service)?
+    a.control(.Start, service)?
     a.retire(op.target.id, previous.id)?
 }
 
@@ -75,7 +79,7 @@ fn App.retire(a: App, id: u64, live: u64) needs { Machine } fails { Error } {
     for action in [Service.Action.Stop, .Remove] { a.control(action, old)? }
 }
 
-const STEADY: u64 = 5
+pub const STEADY: u64 = 5
 
 fn App.wait_until_healthy(a: App, d: Deployment) needs { Machine } fails { Error } {
     let checks: u64 = 0
@@ -83,14 +87,16 @@ fn App.wait_until_healthy(a: App, d: Deployment) needs { Machine } fails { Error
     let is_healthy = wait_until<Error>(d.health_timeout) {
         let is_running = Windows.status(a, d.service)? is .Running
         checks = if is_running { checks + 1 } else { 0 }
-        problem = if is_running { problem_with(d.health) } else { "the service isn't running" }
-        is_running && problem.is_empty() && (d.health.is_some() || checks >= STEADY)
+        problem = if !is_running { "the service isn't running" }
+            else if d.health is .Some(health) { problem_with(health) }
+            else if checks < STEADY { "the service keeps stopping" }
+            else { "" }
+        problem.is_empty()
     }?
     if !is_healthy { fail .Release("$problem after ${d.health_timeout} seconds") }
 }
 
-fn problem_with(health: Option<Health>) -> str needs { Network } {
-    let .Some(h) = health else { return "" }
+fn problem_with(h: Health) -> str needs { Network } {
     match Network.probe(h) {
         .Some(status) if status >= 200 && status < 400 => ""
         .Some(status) if status > 0 => "${h.path} answered HTTP $status"

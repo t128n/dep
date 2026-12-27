@@ -72,7 +72,10 @@ layer Windows.Fake(move sim: str): Windows needs { std.sys.Fs } {
         if info.kind is .Symlink { std.sys.Fs.remove(path) catch { e => fail Error.from_io(e) } }
     }
     fn encrypt(text: str) -> str fails { Error } { "sealed:$text" }
-    fn decrypt(text: str) -> str fails { Error } { text.replace("sealed:", "") }
+    fn decrypt(text: str) -> str fails { Error } {
+        strike(sim, "decrypt")?
+        text.replace("sealed:", "")
+    }
     fn control(app: App, action: Service.Action, s: Service) fails { Error } {
         strike(sim, std.text.lower(std.json.encode(action).trim_matches("\"")))?
         let state = "$sim/${std.text.lower(s.name)}.state"
@@ -85,11 +88,17 @@ layer Windows.Fake(move sim: str): Windows needs { std.sys.Fs } {
             .Check => if s.manager is .Nssm && !has("${app.home}/bin/nssm.exe") { fail .Server("nssm.exe is missing") }
             .Apply => {
                 if text(state) == "running" { fail .Server("${s.name} was changed while it ran") }
-                save(settings, s)?
+                let next = s.clone()
+                if (try load<Service>(settings)).ok() is .Some(old) {
+                    if next.password.is_none() && old.account == next.account { next.password = old.password.clone() }
+                }
+                save(settings, next)?
                 put(state, "done")?
             }
             .Start => {
-                let folder = load<Service>(settings)?.folder
+                let installed = load<Service>(settings)?
+                if installed.account.is_some() && installed.password.is_none() { fail .Server("logon failure") }
+                let folder = installed.folder
                 put("$sim/starts", "${text("$sim/starts")} ${s.name}")?
                 if s.automatic {
                     put("$sim/serving", folder)?
@@ -113,6 +122,11 @@ layer std.sys.Fs.Bad(move sim: str): std.sys.Fs needs { std.sys.Fs } {
     fn copy_file_with(from: str, to: str, opts: std.sys.CopyOptions) -> u64 fails { std.sys.IoError } {
         if to.ends_with("b.txt") && std.sys.Fs.exists("$sim/disk-full")? { fail std.sys.io(.Denied, to) }
         std.sys.Fs.copy_file_with(from, to, opts)?
+    }
+    fn rename_os(from: std.path.OsPath, to: std.path.OsPath) fails { std.sys.IoError } {
+        let path = to.display_safe()
+        if path.ends_with("state/billing.json") && (try strike(sim, "save")).is_err() { fail std.sys.io(.Denied, path) }
+        std.sys.Fs.rename_os(from, to)?
     }
     fn remove_tree(path: str) fails { std.sys.IoError } {
         if path.contains("deployments/") && std.sys.Fs.exists(path)? && std.sys.Fs.exists("$sim/stuck")? { fail std.sys.io(.Denied, path) }
@@ -189,7 +203,7 @@ fn play(script: str) -> bool needs { std.sys.Host } {
                 if line.trim().is_empty() { continue }
                 let (got, want) = step(root, a, line.trim())?
                 let quiet = line.trim().starts_with("no ") || line.trim().starts_with("lacks ")
-                if !got.starts_with(want) || (quiet && !got.is_empty()) { fail Error.Server("`${line.trim()}` got `$got`") }
+                if !got.replace("$root/", "").starts_with(want) || (quiet && !got.is_empty()) { fail Error.Server("`${line.trim()}` got `$got`") }
             }
         }
         ""
