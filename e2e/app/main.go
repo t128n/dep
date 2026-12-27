@@ -6,24 +6,9 @@ import (
 	"os"
 	"os/user"
 	"path/filepath"
-
-	"golang.org/x/sys/windows/svc"
 )
 
 var version, mode string
-
-type service struct{}
-
-func (service) Execute(_ []string, requests <-chan svc.ChangeRequest, status chan<- svc.Status) (bool, uint32) {
-	status <- svc.Status{State: svc.Running, Accepts: svc.AcceptStop}
-	go serve()
-	for r := range requests {
-		if r.Cmd == svc.Stop {
-			break
-		}
-	}
-	return false, 0
-}
 
 func who() string {
 	u, err := user.Current()
@@ -64,10 +49,6 @@ func main() {
 	}
 	if mode == "crash" {
 		os.Exit(1)
-	}
-	if direct, _ := svc.IsWindowsService(); direct {
-		svc.Run("", service{})
-		return
 	}
 	serve()
 }

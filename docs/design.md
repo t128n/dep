@@ -18,6 +18,7 @@ A `Session` is an app and its state, held under the app's lock. It runs one `Ope
 - **Settings are policy, state is what happened.** `automatic` is a setting. A pin is state: only naming a version or a rollback sets it, and only `unpin` or a plain `deploy` clears it.
 - **Commands about an app** are plain verbs. **Commands about a thing** are `dep <thing> <verb>`, in the singular, and what can be added can be listed and removed. Nothing in use can be removed.
 - **The server only receives.** Building, resolving versions and choosing tools happen elsewhere.
+- **One way to do each thing.** A second way needs a user who can't use the first.
 
 ## Rules to keep
 
@@ -43,10 +44,10 @@ Breaking one of these can lose data, leak a secret or leave an app down.
 
 **Services**
 
-- The wrappers are shared by all deployments of an app, so a service only changes while it's stopped.
 - dep only touches services that run something from the app's own folder.
 - A password that can't be opened stops a switch, but not the way back. Windows still has the password if the account is the same, and `preflight` insists on the old one if it isn't.
-- The release command always runs through WinSW, which reports its exit code.
+- The release command is a service too, so it never has the agent's rights. NSSM is set to stop when its program ends, and Windows then holds the exit code.
+- A service keeps its name for good. Only what it runs changes, and only while it's stopped.
 - An app counts as healthy only while its service runs. Another program on the port could answer for it.
 
 **Tools**
@@ -57,7 +58,7 @@ Breaking one of these can lose data, leak a secret or leave an app down.
 
 **Secrets**
 
-- Secrets go through stdin, because other users can read command lines. That includes the command line of a `native` service.
+- Secrets go through stdin, because other users can read command lines.
 - A service's registry key is locked before anything is written to it, and folders before anything is put in them.
 - PowerShell gets its input as base64 JSON, so no value is parsed as code or changed by the code page.
 - `secedit` works in dep's own folder, because others can write to the shared temporary one.

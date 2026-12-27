@@ -49,7 +49,7 @@ pub enum Operation.Kind { Deploy { digest: Option<str>, settings: str }, Rollbac
 @derive(std.Json)
 pub struct Rejection { pub version: str, pub digest: Option<str>, pub settings: str, pub stage: Stage, pub reason: str }
 
-const SCHEMA: u64 = 3
+const SCHEMA: u64 = 4
 
 @derive(std.Json)
 pub struct State {

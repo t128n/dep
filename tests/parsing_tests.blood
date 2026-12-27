@@ -8,15 +8,15 @@ const REPO: str = "repo = 'acme/billing'\nasset = 'billing_{version}.zip'\n"
 test "config mistakes are named" {
     let cases: Vec<(str, str)> = [
         ("", "fine")
-        ("host = 'acme.ghe.com'\n[resources.db]\nurl = 'x'\n[service]\nmanager = 'native'\naccount = 'ACME\\svc$'", "fine")
+        ("host = 'acme.ghe.com'\n[resources.db]\nurl = 'x'\n[service]\naccount = 'ACME\\svc$'", "fine")
         ("kep = 3", "`kep` isn't a setting dep knows")
         ("[service]\nuser = 'x'", "`user` isn't a setting dep knows")
         ("keep = 'three'", "`keep` is missing or isn't a whole number")
         ("keep = 0", "`keep` must be at least 1")
         ("tag = 'latest'", "`tag` must contain {version} once")
         ("host = 'evil.com/x'", "`host` must be a host name such as acme.ghe.com")
-        ("service.manager = 'systemd'", "`manager` is missing or isn't winsw, nssm or native")
-        ("service.name = \"x' or 1\"", "service.name may hold letters, digits, `-`, `_` and `.`")
+        ("service.manager = 'winsw'", "`manager` isn't a setting dep knows")
+        ("strip = 1", "`strip` isn't a setting dep knows")
         ("service.password = 'x'", "service.password needs service.account")
     ]
     for (extra, want) in cases { assert config_problem("$REPO$extra") == want }

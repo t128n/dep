@@ -41,6 +41,12 @@ jobs:
       - run: blood --version; clang --version; curl.exe --version
       - run: blood build dep.main -o dep.exe
       - run: ./dep.exe --version
+      - name: Fetch NSSM
+        run: |
+          curl.exe -q -fsSL -o nssm.zip https://nssm.cc/ci/nssm-2.24-101-g897c7ad.zip
+          if ((Get-FileHash nssm.zip).Hash -ne '99F5045FFFBFFB745D67FE3A065A953C4A3D9C253B868892D9B685B0EE7D07B8') { throw 'NSSM has the wrong SHA-256' }
+          Expand-Archive nssm.zip nssm
+          Copy-Item nssm\nssm-2.24-101-g897c7ad\win64\nssm.exe .
       - name: End-to-end test
         run: ./e2e/run.ps1
       - uses: actions/upload-artifact@v4
@@ -48,6 +54,7 @@ jobs:
           name: dep-windows-x64
           path: |
             dep.exe
+            nssm.exe
             install.ps1
   release:
     if: startsWith(github.ref, 'refs/tags/v')
@@ -58,6 +65,6 @@ jobs:
       - uses: actions/download-artifact@v4
         with: { name: dep-windows-x64 }
       - run: |
-          zip "dep-$GITHUB_REF_NAME-windows-x64.zip" dep.exe install.ps1
+          zip "dep-$GITHUB_REF_NAME-windows-x64.zip" dep.exe nssm.exe install.ps1
           gh release create "$GITHUB_REF_NAME" ./*.zip --verify-tag --generate-notes
         env: { GH_TOKEN: "${{ github.token }}", GH_REPO: "${{ github.repository }}" }

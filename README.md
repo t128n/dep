@@ -1,18 +1,24 @@
 # dep
 
-dep keeps apps on a Windows server at their newest GitHub release. It polls for tagged releases, runs each app as a Windows service, and brings the old version back when a new one fails.
+dep keeps apps on a Windows server at their newest GitHub release. Push a tag, and a workflow publishes the release. The server polls for it, runs the app as a Windows service, and brings the old version back when the new one fails.
 
 > **Not yet proven on Windows Server 2022.** The end-to-end test in `e2e/run.ps1` hasn't run yet. Don't deploy real apps until the `windows` CI job is green.
 
 **It does**
 
-- Deploy releases from github.com, `ghe.com` tenants and GitHub Enterprise Server, directly or through a proxy.
+- [Publish a release](docs/releasing.md) from a Go or npm repository when you push a tag.
+- Deploy it from github.com or a `ghe.com` tenant, directly or through a proxy.
 - Run a migration first, check the app's health, and undo a deployment that fails or is interrupted.
 - Keep data, secrets, accounts and runtimes on the server, apart from releases.
 
+**It has one way to do each thing**
+
+- A release is a semver tag and a zip with a `score.yaml` in it, checked against GitHub's SHA-256.
+- Every app is the Windows service `dep-<app>`, run by [NSSM](https://nssm.cc), which comes with dep.
+- The server downloads releases and nothing else.
+
 **It doesn't**
 
-- Build anything. A release is a tag and a zip; [how you make them](docs/releasing.md) is up to you.
 - Avoid downtime. An app is down for the seconds between stopping the old version and starting the new one.
 - Undo changes to data. A rollback restores code, so migrations must also work with the previous version.
 - Route traffic, issue certificates, balance load, or deploy to several servers together.
@@ -30,7 +36,7 @@ The recipe can't choose an account or a path, because then whoever publishes a r
 
 ## Install
 
-In an administrator PowerShell, unpack a release of this repository and run `.\install.ps1`. It locks down `C:\ProgramData\dep`, downloads a pinned WinSW and starts polling at boot. Run it again to upgrade.
+In an administrator PowerShell, unpack a release of this repository and run `.\install.ps1`. It locks down `C:\ProgramData\dep`, installs `dep.exe` and the NSSM beside it, and starts polling at boot. It downloads nothing. Run it again to upgrade.
 
 **Behind a proxy**, first set `HTTPS_PROXY` for the whole server, because polling runs as SYSTEM:
 
@@ -39,8 +45,7 @@ In an administrator PowerShell, unpack a release of this repository and run `.\i
 $env:HTTPS_PROXY = 'http://proxy.acme.com:8080'   # for this window
 ```
 
-- The proxy must allow `api.github.com`, `github.com` and `release-assets.githubusercontent.com`. For a tenant, allow `api.<tenant>.ghe.com` and the host its release downloads redirect to.
-- `NO_PROXY` works the same way, for example for an internal GitHub Enterprise Server.
+- The proxy must allow `api.github.com` and `release-assets.githubusercontent.com`. For a tenant, allow `api.<tenant>.ghe.com` and the host its release downloads redirect to.
 - If the proxy inspects HTTPS, its root certificate must be in Windows' machine store.
 - Every user and app on the server can read these variables, including a password in them.
 - After a change, run `install.ps1` again.
@@ -66,23 +71,13 @@ The next poll deploys the newest stable release. Later edits take effect at the 
 
 | Setting | Default | Meaning |
 |---|---|---|
-| `host` | `"github.com"` | A tenant such as `acme.ghe.com`, or your own server |
+| `host` | `"github.com"` | A tenant such as `acme.ghe.com` |
 | `tag` | `"v{version}"` | How tags are named |
 | `automatic` | `true` | Whether polls deploy; `dep deploy` always works |
 | `keep` | `3` | Deployments to keep for rollback |
 | `health_timeout`, `release_timeout` | `60`, `600` | Seconds to become healthy, and for the release command |
 | `resources.<name>.path` | `C:\apps\<app>\data\<name>` | Where a volume lives; ordinary users must not be able to write to the folder around it |
-| `service.manager` | `"winsw"` | Or `nssm` or `native`, see below |
-| `service.name` | `"dep-<app>"` | The Windows service |
 | `service.account`, `service.password` | an account of its own | Such as `ACME\\svc-billing`; leave the password out for a gMSA |
-| `score`, `strip` | none, `0` | For zips made by others: a recipe on this server, and leading folders to drop |
-| `allow_missing_digest` | `false` | Accept an asset that GitHub has no SHA-256 for |
-
-| Manager | Runs | Needs |
-|---|---|---|
-| `winsw` | any program | nothing |
-| `nssm` | any program | `nssm.exe` in `C:\ProgramData\dep\bin` |
-| `native` | programs that are Windows services themselves | the app writes its own logs, and takes secrets from variables only |
 
 Administrator accounts are refused, but membership through nested domain groups isn't detected. dep never takes over a service it didn't create.
 
@@ -110,7 +105,7 @@ resources:
 ```
 
 - **Volumes** outlive a deployment. The rest of the app's folder is read-only, except the folder in `DATA_DIR`. Files that the first release ships in a volume become its first content.
-- **`dep/release-command`** runs before the old version stops, always through WinSW. Make it safe to repeat.
+- **`dep/release-command`** runs before the old version stops, as a one-time service with an account of its own. Make it safe to repeat.
 - **`dep/tools`** names runtimes from the server, separated by spaces.
 - **Without a `readinessProbe`**, an app is healthy once its service has run for 5 seconds.
 
@@ -144,7 +139,7 @@ dep tool install node           # on the server, in the folder with the zip
 
 - A version that fails is skipped until its asset or its settings here change, or you deploy it by name.
 - Secrets and tools that something still uses can't be removed.
-- Secrets are encrypted for this machine. Service managers need them in plain text, in files and registry keys that only administrators and that app can read.
+- Secrets are encrypted for this machine. NSSM needs them in plain text, in registry keys that only administrators and that app can read.
 
 **To move an existing app here**, set `automatic = false`, stop the old app, import its data with `dep volume import billing uploads D:\old\uploads`, run `dep deploy billing` and remove `automatic = false`.
 

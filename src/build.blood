@@ -12,11 +12,10 @@ pub fn Session.build(mut s: Session, config: Config, c: Candidate) needs { Machi
     let source = s.app.fetch(config, c, bundle)?
 
     let _ = s.enter(.Install)?
-    unzip(bundle, folder, config.strip)?
+    unzip(bundle, folder)?
     remove_file(bundle)?
-    let score_file = config.score ?? under(folder, "score.yaml")
-    if config.score is .None && !exists(score_file)? { fail .Release("the zip has no score.yaml; keep one on the server and set `score`") }
-    let score = read_file(score_file)?
+    if !exists(under(folder, "score.yaml"))? { fail .Release("the zip has no score.yaml") }
+    let score = read_file(under(folder, "score.yaml"))?
     let raw = Recipe.parse(score)?
     config.check_recipe(raw)?
     let recipe = raw.fill(s.app.values(config, raw.name)?)?
@@ -24,7 +23,7 @@ pub fn Session.build(mut s: Session, config: Config, c: Candidate) needs { Machi
     let service = s.app.service(config, recipe, folder, tools)?
     save(s.app.record_file(id), Deployment {
         id, version: c.version.to_str(), source
-        score_sha256: text_sha256(score), settings_sha256: s.app.settings_sha256(config)?
+        score_sha256: text_sha256(score), settings_sha256: s.app.settings_sha256()?
         created: std.time.format_rfc3339(std.sys.Clock.wall()), links: recipe.volumes.keys()
         health: recipe.health.clone(), health_timeout: config.health_timeout, service: service.clone()
         tools: [t.label() for t in tools]
@@ -38,10 +37,7 @@ pub fn Session.build(mut s: Session, config: Config, c: Candidate) needs { Machi
 }
 
 fn App.fetch(a: App, config: Config, c: Candidate, dest: str) -> Deployment.Source needs { Machine } fails { Error } {
-    if c.asset.digest is .None {
-        if !config.allow_missing_digest { fail .Release("${c.asset.name} has no SHA-256 digest on GitHub; set allow_missing_digest = true to accept it") }
-        a.say("warning: ${c.asset.name} has no digest on GitHub, so its content is unverified")
-    }
+    if c.asset.digest is .None { fail .Release("${c.asset.name} has no SHA-256 digest on GitHub; upload it again") }
     let github = a.github(config)?
     let commit = github.commit_of(c.tag)?
     let sha256 = github.download(c.asset, dest)?
@@ -65,15 +61,10 @@ fn App.service(a: App, config: Config, recipe: Recipe, folder: str, tools: Vec<T
         path.push(env.get_cloned("PATH") ?? std.sys.Env.var("PATH") ?? "")
         env.insert("PATH", std.text.join(path, ";"))
     }
-    let settings = config.service.clone()
-    let service = Service {
-        name: settings.name ?? a.group(), manager: settings.manager, program: "", arguments: "", folder: folder.clone()
-        logs: a.logs(), env, account: settings.account, password: settings.password, automatic: true
+    Service {
+        name: a.group(), program: "", arguments: "", folder: folder.clone(), logs: a.logs(), env
+        account: config.service.account.clone(), password: config.service.password.clone(), automatic: true
     }.running(folder, recipe.command, tools)?
-    if service.manager is .Native && !service.program.starts_with(folder) {
-        fail .Server("service.manager = \"native\" needs a program from the zip, not `${service.program}`")
-    }
-    service
 }
 
 fn Service.running(s: Service, folder: str, command: Vec<str>, tools: Vec<Tool>) -> Service needs { std.sys.Fs } fails { Error } {
@@ -96,7 +87,7 @@ fn find_program(folder: str, program: str, tools: Vec<Tool>) -> str needs { std.
 }
 
 fn App.run_release_command(a: App, like: Service, timeout: u64) needs { Machine } fails { Error } {
-    let once = Service { name: a.release_service(), manager: .Winsw, automatic: false, ..like.clone() }
+    let once = Service { name: a.release_service(), automatic: false, ..like.clone() }
     a.control(.Stop, once)?
     a.apply(once)?
     a.control(.Start, once)?
@@ -120,7 +111,7 @@ pub fn Session.preflight(s: Session, id: u64) needs { std.sys.Fs, Windows } fail
     let .Some(live) = s.state.live else { return }
     let current = s.app.record(live.id)?.service
     s.app.control(.Check, current)?
-    if is_same_name(current.name, next.name) && current.account != next.account {
+    if current.account != next.account {
         let _ = s.app.reveal_option(current.password) catch { e => fail .Server("${e.message()}; the way back to ${live.version} needs it") }
     }
 }

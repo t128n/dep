@@ -86,7 +86,7 @@ layer Windows.Fake(move sim: str): Windows needs { std.sys.Fs } {
             return
         }
         match action {
-            .Check => if s.manager is .Nssm && !has("${app.home}/bin/nssm.exe") { fail .Server("nssm.exe is missing") }
+            .Check => if !has("${app.home}/bin/nssm.exe") { fail .Server("nssm.exe is missing") }
             .Apply => {
                 if text(state) == "running" { fail .Server("${s.name} was changed while it ran") }
                 let next = s.clone()
@@ -152,8 +152,9 @@ layer std.sys.Fs.Bad(move sim: str): std.sys.Fs needs { std.sys.Fs } {
 fn publish(sim: str, words: Vec<str>) needs { std.sys.Fs } fails { Error } {
     let version = words[1]
     let bundle = zip.Archive.new()
-    let command = if words.contains("secret-in-command") { "[./billing.exe, '$${resources.db.url}']" } else { if words.contains("@node") { "[node, server.js]" } else { "[./billing.exe]" } }
-    bundle.put("score.yaml", RECIPE.replace("[./billing.exe]", command).replace("migrate.exe up'", if words.contains("@node") { "migrate.exe up', dep/tools: node@22" } else { "migrate.exe up'" }), .Deflated) catch { e => fail .Server("can't build the zip: $e") }
+    let command = if words.contains("@node") { "[node, server.js]" } else { "[./billing.exe]" }
+    let recipe = if words.contains("@no-migration") { RECIPE.replace(", annotations: {dep/release-command: './migrate.exe up'}", "") } else { RECIPE }
+    bundle.put("score.yaml", recipe.replace("[./billing.exe]", command).replace("migrate.exe up'", if words.contains("@node") { "migrate.exe up', dep/tools: node@22" } else { "migrate.exe up'" }), .Deflated) catch { e => fail .Server("can't build the zip: $e") }
     for exe in ["billing.exe", "migrate.exe"] { bundle.put(exe, version, .Deflated) catch { e => fail .Server("can't build the zip: $e") } }
     bundle.put("http-status", words[2], .Stored) catch { e => fail .Server("can't build the zip: $e") }
     for i in 3..words.len() { bundle.put(words[i], "from the zip", .Stored) catch { e => fail .Server("can't build the zip: $e") } }
@@ -161,7 +162,7 @@ fn publish(sim: str, words: Vec<str>) needs { std.sys.Fs } fails { Error } {
     let name = "billing_$version.zip"
     std.sys.Fs.write("$sim/$name", bytes) catch { e => fail Error.from_io(e) }
     let all = if has("$sim/releases.json") { load<Vec<Release>>("$sim/releases.json")? } else { [] }
-    all.push(Release { tag_name: "v$version", assets: [Release.Asset { name: name.clone(), url: name, state: "uploaded", digest: .Some("sha256:${std.enc.hex_32(std.crypto.sha256(bytes))}") }] })
+    all.push(Release { tag_name: "v$version", assets: [Release.Asset { name: name.clone(), url: name, state: "uploaded", digest: if words.contains("@no-digest") { .None } else { .Some("sha256:${std.enc.hex_32(std.crypto.sha256(bytes))}") } }] })
     save("$sim/releases.json", all)?
 }
 
@@ -223,6 +224,7 @@ fn play(script: str) -> bool needs { std.sys.Host } {
             let a = App { name: "billing", home: "$root/home", folder: "$root/apps/billing" }
             for d in ["home/logs", "home/state", "sim"] { make_folder("$root/$d")? }
             put(a.config_file(), CONFIG)?
+            put("$root/home/bin/nssm.exe", "nssm")?
             put("$root/home/secrets/billing-db", "sealed:postgres://p&w")?
             for line in script.lines() {
                 if line.trim().is_empty() { continue }

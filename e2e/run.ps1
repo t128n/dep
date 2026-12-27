@@ -46,8 +46,6 @@ $proxy = Start-Process node -ArgumentList "$repo\e2e\proxy.mjs", "$sim\proxy.txt
 
 try {
   & "$repo\install.ps1" -Exe "$repo\dep.exe" -NoTask
-  choco install nssm -y --no-progress | Out-Host
-  Copy-Item 'C:\ProgramData\chocolatey\lib\NSSM\tools\nssm.exe' "$root\bin\"
   foreach ($s in @('github', 'e2e-token'), @('demo-db', 'postgres://p&w"<%x%'), @('account', 'Svc-9!demoPw')) { $s[1] | & $dep secret set $s[0] }
   Check 'secrets aren''t readable on disk' (Select-String -Path "$root\secrets\*" -Pattern 'postgres' -Quiet) ''
   foreach ($u in 'svc-demo', 'squatter') { New-LocalUser $u -Password (ConvertTo-SecureString 'Svc-9!demoPw' -AsPlainText -Force) | Out-Null }
@@ -79,33 +77,25 @@ try {
   $env:DEP_HOME = "$sim\squat"; $code = Invoke-Dep init; $env:DEP_HOME = $null
   Check 'a folder someone else owns is refused' $code 1
 
-  $minor = 3
-  foreach ($manager in 'native', 'nssm', 'winsw') {
-    Set-App demo "manager = `"$manager`"`nname = `"Demo-$manager`"`naccount = `".\\svc-demo`"`npassword = `"secret:account`""
-    Deploy "0.$minor.0"
-    Check "$manager uses the account" (Get-Page who) "$env:COMPUTERNAME\svc-demo"
-    Check "$manager passes variables" (Get-Page secret) 'postgres://p&w"<%x%'
-    Check "$manager is the only service" ((Get-Service Demo-*, dep-demo -ErrorAction SilentlyContinue).Name -join ',') "Demo-$manager"
-    Check "$manager hides its settings" @((Get-Acl "HKLM:\SYSTEM\CurrentControlSet\Services\Demo-$manager").Access | Where-Object { $_.IdentityReference -match 'Users$|Everyone' }).Count 0
-    Publish "0.$minor.1" crash
-    Check "$manager notices a crash" (Invoke-Dep poll demo) 1
-    Check "$manager comes back" (Get-Page version) "0.$minor.0"
-    $minor++
-  }
+  Set-App demo "account = `".\\svc-demo`"`npassword = `"secret:account`""
+  Deploy 0.3.0
+  Check 'the app uses its account' (Get-Page who) "$env:COMPUTERNAME\svc-demo"
+  Check 'variables arrive under that account' (Get-Page secret) 'postgres://p&w"<%x%'
+  Check 'the service hides its settings' @((Get-Acl 'HKLM:\SYSTEM\CurrentControlSet\Services\dep-demo').Access | Where-Object { $_.IdentityReference -match 'Users$|Everyone' }).Count 0
+  Publish 0.3.1 crash
+  Check 'a crash is noticed' (Invoke-Dep poll demo) 1
+  Check 'the app comes back' (Get-Page version) 0.3.0
   Check 'rollback' (Invoke-Dep rollback demo) 0
-  Check 'rollback restores the manager too' ((Get-Service Demo-*).Name -join ',') 'Demo-nssm'
+  Check 'rollback restores the account too' (Get-Page who) 'NT SERVICE\dep-demo'
   Check 'rollback stays' (Invoke-Dep poll demo) 0
-  Check 'still rolled back' (Get-Page version) 0.4.0
+  Check 'still rolled back' (Get-Page version) 0.1.0
   Set-App demo
   Check 'unpin' (Invoke-Dep unpin demo) 0
   Deploy 0.6.0
   Set-App demo "account = `"$env:COMPUTERNAME\\$env:USERNAME`"`npassword = `"secret:account`""
   Publish 0.6.1
   Check 'an administrator account is refused' (Invoke-Dep poll demo) 1
-  Set-App demo 'name = "Spooler"'
-  Check 'another service is refused' (Invoke-Dep poll demo) 1
-  Check 'and left alone' (Get-Service Spooler).Status 'Running'
-  Check 'and the app still runs' (Get-Page version) 0.6.0
+  Check 'the app still runs' (Get-Page version) 0.6.0
   Set-App demo
   Check 'old deployments are pruned' @(Get-ChildItem "$demo\deployments").Count 2
 
@@ -116,7 +106,7 @@ try {
   Check 'the killed deploy left its mark' (Get-Content "$root\state\demo.json" -Raw | ConvertFrom-Json).in_progress.target.version 0.7.0
   Check 'the next poll recovers and deploys' (Invoke-Dep poll demo) 0
   Check 'version after the crash' (Get-Page version) 0.7.0
-  Check 'every upload survived' ((Get-ChildItem "$demo\data\uploads").Name -join ',') '0.1.0.txt,0.3.0.txt,0.4.0.txt,0.5.0.txt,0.6.0.txt'
+  Check 'every upload survived' ((Get-ChildItem "$demo\data\uploads").Name -join ',') '0.1.0.txt,0.3.0.txt,0.6.0.txt'
 
   Push-Location "$repo\e2e\nodeapp"
   Set-Content score.yaml @'

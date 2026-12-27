@@ -15,7 +15,6 @@ pub service Windows default Windows.PowerShell {
 @derive(std.Json)
 pub struct Service {
     pub name: str
-    pub manager: Service.Manager
     pub program: str
     pub arguments: str
     pub folder: str
@@ -25,10 +24,6 @@ pub struct Service {
     pub password: Option<str>
     pub automatic: bool
 }
-
-@derive(std.Json, Eq, Copy)
-@std.Json(rename_all: "lowercase")
-pub enum Service.Manager { Winsw, Nssm, Native }
 
 @derive(std.Json, Eq, Copy)
 @std.Json(rename_all: "lowercase")

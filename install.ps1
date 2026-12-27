@@ -6,28 +6,18 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
-$winswUrl = 'https://github.com/winsw/winsw/releases/download/v2.12.0/WinSW.NET461.exe'
-$winswSha = 'B5066B7BBDFBA1293E5D15CDA3CAAEA88FBEAB35BD5B38C41C913D492AADFC4F'
 $root = if ($env:DEP_HOME) { $env:DEP_HOME } else { "$env:ProgramData\dep" }
 $bin = "$root\bin"
 
-if (-not (Test-Path -LiteralPath $Exe)) { throw "$Exe not found" }
+$nssm = Join-Path $PSScriptRoot 'nssm.exe'
+foreach ($file in $Exe, $nssm) { if (-not (Test-Path -LiteralPath $file)) { throw "$file not found; both come in dep's release zip" } }
 Stop-ScheduledTask -TaskName dep -ErrorAction SilentlyContinue
 Get-Process dep -ErrorAction SilentlyContinue | Where-Object Path -eq "$bin\dep.exe" | Wait-Process -Timeout 30 -ErrorAction SilentlyContinue
 
 & $Exe init
 if ($LASTEXITCODE -ne 0) { throw 'dep init failed' }
 Copy-Item -LiteralPath $Exe -Destination "$bin\dep.exe" -Force
-
-$winsw = "$bin\winsw.exe"
-if (-not (Test-Path $winsw) -or (Get-FileHash $winsw).Hash -ne $winswSha) {
-  $part = "$bin\winsw.partial"
-  $proxyArgs = @(if ($env:HTTPS_PROXY) { '--ssl-revoke-best-effort' })
-  & "$env:SystemRoot\System32\curl.exe" -q @proxyArgs --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --output $part $winswUrl
-  if ($LASTEXITCODE -ne 0) { throw 'downloading WinSW failed' }
-  if ((Get-FileHash $part).Hash -ne $winswSha) { Remove-Item $part; throw 'WinSW has the wrong SHA-256' }
-  Move-Item $part $winsw -Force
-}
+Copy-Item -LiteralPath $nssm -Destination "$bin\nssm.exe" -Force
 
 $path = [Environment]::GetEnvironmentVariable('Path', 'Machine')
 if (($path -split ';') -notcontains $bin) { [Environment]::SetEnvironmentVariable('Path', "$path;$bin", 'Machine') }

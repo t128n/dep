@@ -91,38 +91,16 @@ function Get-Members($name) {
   }
 }
 
-$adapters = @{
-  winsw = {
-    $x = { [Security.SecurityElement]::Escape($args[0]) }
-    $vars = $s.env.PSObject.Properties | ForEach-Object { "<env name=`"$(& $x $_.Name)`" value=`"$(& $x $_.Value)`"/>" }
-    [IO.File]::WriteAllText("$($in.path)\$($s.name).xml", "<service><id>$($s.name)</id><name>$($s.name)</name><description>Managed by dep</description>
-      <executable>$(& $x $s.program)</executable><arguments>$(& $x $s.arguments)</arguments><workingdirectory>$(& $x $s.folder)</workingdirectory>
-      <logpath>$(& $x $s.logs)</logpath><log mode=`"roll-by-size`"><sizeThreshold>10240</sizeThreshold><keepFiles>8</keepFiles></log>
-      <stoptimeout>30 sec</stoptimeout>$vars</service>")
-    Install-Wrapper
-  }
-  nssm = {
-    New-Item "$key\Parameters\AppExit" -Force -Value 'Exit' | Out-Null
-    $p = @{ Application = $s.program; AppParameters = $s.arguments; AppDirectory = $s.folder
-      AppStdout = "$($s.logs)\$($s.name).out.log"; AppStderr = "$($s.logs)\$($s.name).err.log" }
-    foreach ($n in $p.Keys) { New-ItemProperty "$key\Parameters" $n -Value $p[$n] -PropertyType ExpandString -Force | Out-Null }
-    foreach ($n in 'AppRotateFiles', 'AppRotateOnline') { New-ItemProperty "$key\Parameters" $n -Value 1 -PropertyType DWord -Force | Out-Null }
-    New-ItemProperty "$key\Parameters" AppRotateBytes -Value 10485760 -PropertyType DWord -Force | Out-Null
-    Set-Variables "$key\Parameters" AppEnvironmentExtra
-    Install-Wrapper
-  }
-  native = {
-    Set-Variables $key Environment
-    "`"$($s.program)`" $($s.arguments)".Trim()
-  }
-}
-function Install-Wrapper {
-  Copy-Item -LiteralPath "$($in.target)\$($s.manager).exe" "$($in.path)\$($s.name).exe" -Force
-  "`"$($in.path)\$($s.name).exe`""
-}
-function Set-Variables($where, $name) {
+function Set-Wrapper {
+  Copy-Item -LiteralPath "$($in.target)\nssm.exe" "$($in.path)\$($s.name).exe" -Force
+  New-Item "$key\Parameters\AppExit" -Force -Value 'Exit' | Out-Null
+  $p = @{ Application = $s.program; AppParameters = $s.arguments; AppDirectory = $s.folder
+    AppStdout = "$($s.logs)\$($s.name).out.log"; AppStderr = "$($s.logs)\$($s.name).err.log" }
+  foreach ($n in $p.Keys) { New-ItemProperty "$key\Parameters" $n -Value $p[$n] -PropertyType ExpandString -Force | Out-Null }
+  foreach ($n in 'AppRotateFiles', 'AppRotateOnline') { New-ItemProperty "$key\Parameters" $n -Value 1 -PropertyType DWord -Force | Out-Null }
+  New-ItemProperty "$key\Parameters" AppRotateBytes -Value 10485760 -PropertyType DWord -Force | Out-Null
   $lines = [string[]]@($s.env.PSObject.Properties | ForEach-Object { "$($_.Name)=$($_.Value)" })
-  New-ItemProperty $where $name -Value $lines -PropertyType MultiString -Force | Out-Null
+  New-ItemProperty "$key\Parameters" AppEnvironmentExtra -Value $lines -PropertyType MultiString -Force | Out-Null
 }
 function Set-Command($command, $create) {
   $a = @{ PathName = $command; StartMode = $(if ($s.automatic) { 'Automatic' } else { 'Manual' }); StartName = $account }
@@ -148,8 +126,7 @@ function Grant-LogonRight($sid) {
 function Get-Account { if ($s.account) { $s.account } else { "NT SERVICE\$($s.name)" } }
 function Test-Service {
   if ((Find-Service) -and -not (Find-Own)) { throw "service $($s.name) already exists and isn't dep's" }
-  $wrapper = "$($in.target)\$($s.manager).exe"
-  if ($s.manager -ne 'native' -and -not (Test-Path -LiteralPath $wrapper)) { throw "$wrapper is missing" }
+  if (-not (Test-Path -LiteralPath "$($in.target)\nssm.exe")) { throw "$($in.target)\nssm.exe is missing; run install.ps1 again" }
   if ($s.account) {
     $sid = Sid $s.account
     if ($sid -eq $system -or (Get-Members (Get-LocalGroup -SID $admins).Name) -contains $sid) { throw "$($s.account) is an administrator; run the app as a less powerful account" }
@@ -160,7 +137,8 @@ function Install-Service {
   Test-Service
   $account = Get-Account
   if ($s.account) { Grant-LogonRight (Sid $account) }
-  if (-not (Find-Own)) { Set-Command "`"$($in.path)\$($s.name).exe`"" $true }
+  $wrapper = "`"$($in.path)\$($s.name).exe`""
+  if (-not (Find-Own)) { Set-Command $wrapper $true }
   $sid = Sid $account
 
   $group = Get-Group
@@ -171,11 +149,10 @@ function Install-Service {
   }
   Set-Acl -LiteralPath $key -AclObject $acl
   Remove-Item "$key\Parameters" -Recurse -ErrorAction SilentlyContinue
-  Remove-ItemProperty $key Environment -ErrorAction SilentlyContinue
 
   New-Item -ItemType Directory -Force $in.path | Out-Null
-  Remove-Item -LiteralPath "$($in.path)\$($s.name).xml" -ErrorAction SilentlyContinue
-  Set-Command (& $adapters[$s.manager]) $false
+  Set-Wrapper
+  Set-Command $wrapper $false
   if ($account.EndsWith('$')) { Invoke-Tool sc.exe managedaccount $s.name true }
   if ($s.automatic) {
     Invoke-Tool sc.exe failure $s.name reset= 3600 actions= restart/10000/restart/30000/restart/60000

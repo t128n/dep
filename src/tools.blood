@@ -85,7 +85,7 @@ pub fn install_tool(home: str, text: str, from: str) -> Tool needs { std.sys.Fs,
     make_folder(tools)?
     remove_folder(incoming)?
     Windows.secure(incoming, .None)?
-    unzip(archive, incoming, 0)?
+    unzip(archive, incoming)?
     let tool = load<Tool>(under(incoming, "tool.json"))?
     if !is_valid_name(tool.name) || !is_version(tool.version) { fail .Server("$archive isn't a tool made by `dep tool download`") }
     for path in tool.paths { if !path.is_empty() { let _ = safe_relative(path)? } }

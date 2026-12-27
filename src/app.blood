@@ -38,17 +38,10 @@ pub fn App.group(a: App) -> str { "dep-${a.name}" }
 pub fn App.release_service(a: App) -> str { "${a.group()}-release" }
 
 pub fn App.config(a: App) -> Config needs { std.sys.Fs } fails { Error } {
-    let config = Config.parse(read_file(a.config_file())?) catch { e => fail .Server("${a.config_file()}: ${e.message()}") }
-    if is_same_name(config.service.name ?? a.group(), a.release_service()) {
-        fail .Server("${a.config_file()}: service.name belongs to the release command's service")
-    }
-    config
+    Config.parse(read_file(a.config_file())?) catch { e => fail .Server("${a.config_file()}: ${e.message()}") }
 }
 
-pub fn App.settings_sha256(a: App, config: Config) -> str needs { std.sys.Fs } fails { Error } {
-    let score = if config.score is .Some(path) { read_file(path)? } else { "" }
-    text_sha256("${read_file(a.config_file())?}\0$score")
-}
+pub fn App.settings_sha256(a: App) -> str needs { std.sys.Fs } fails { Error } { text_sha256(read_file(a.config_file())?) }
 
 pub fn App.record(a: App, id: u64) -> Deployment needs { std.sys.Fs } fails { Error } { load<Deployment>(a.record_file(id))? }
 

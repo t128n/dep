@@ -1,6 +1,6 @@
 namespace dep
 
-const VERSION: str = "0.5.0"
+const VERSION: str = "0.6.0"
 const LOG_LINES: u64 = 50
 
 @derive(cli.Command)

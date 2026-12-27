@@ -18,8 +18,6 @@ pub fn is_valid_name(name: str) -> bool {
     name.len() <= 40 && only_has(name, "-") && name == std.text.lower(name) && !name.starts_with("-") && !name.ends_with("-")
 }
 
-pub fn is_same_name(a: str, b: str) -> bool { std.text.lower(a) == std.text.lower(b) }
-
 fn is_device(part: str) -> bool {
     let stem = std.text.lower(part.split(".")[0])
     let numbered = stem.len() == 4 && (stem.starts_with("com") || stem.starts_with("lpt"))
