@@ -22,7 +22,7 @@ Copy-Item -LiteralPath $Exe -Destination "$bin\dep.exe" -Force
 $winsw = "$bin\winsw.exe"
 if (-not (Test-Path $winsw) -or (Get-FileHash $winsw).Hash -ne $winswSha) {
   $part = "$bin\winsw.partial"
-  $proxyArgs = if ($env:HTTPS_PROXY) { '--ssl-revoke-best-effort' }
+  $proxyArgs = @(if ($env:HTTPS_PROXY) { '--ssl-revoke-best-effort' })
   & "$env:SystemRoot\System32\curl.exe" -q @proxyArgs --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --output $part $winswUrl
   if ($LASTEXITCODE -ne 0) { throw 'downloading WinSW failed' }
   if ((Get-FileHash $part).Hash -ne $winswSha) { Remove-Item $part; throw 'WinSW has the wrong SHA-256' }
