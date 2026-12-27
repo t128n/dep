@@ -5,17 +5,6 @@ namespace tagalong
 @derive(std.Json, std.Eq, std.Show, Copy)
 pub enum Stage { DownloadBundle, Install, AfterInstall, ApplicationStop, ApplicationStart, ValidateService }
 
-pub fn Stage.label(s: Stage) -> str {
-    match s {
-        .DownloadBundle => "DownloadBundle",
-        .Install => "Install",
-        .AfterInstall => "AfterInstall",
-        .ApplicationStop => "ApplicationStop",
-        .ApplicationStart => "ApplicationStart",
-        .ValidateService => "ValidateService",
-    }
-}
-
 pub fn Stage.is_live(s: Stage) -> bool { s is .ApplicationStop | .ApplicationStart | .ValidateService }
 
 @derive(std.Json, std.Eq)
@@ -23,8 +12,7 @@ pub struct Active { id: u64, version: str }
 
 @derive(std.Json)
 pub struct Operation {
-    id: u64
-    version: str
+    target: Active
     /// What to go back to. `.None` on the first deployment.
     previous: Option<Active>
     stage: Stage
@@ -35,27 +23,39 @@ pub struct Operation {
 }
 
 @derive(std.Json)
-pub struct Rejected { version: str, digest: str, stage: Stage, reason: str }
+pub struct Rejected { version: str, digest: Option<str>, stage: Stage, reason: str }
 
 @derive(std.Json)
 pub struct State {
-    schema: u64
-    next_id: u64
-    active: Option<Active>
+    schema: u64 = 2
+    next_id: u64 = 1
+    active: Option<Active> = .None
     /// Every deployment on disk that has been live, oldest first.
-    history: Vec<Active>
+    history: Vec<Active> = Vec.new()
     /// Folders this agent created for apps to write to. It never writes to one again.
-    volumes: Vec<str>
-    pinned: Option<str>
-    in_progress: Option<Operation>
-    rejected: Vec<Rejected>
+    volumes: Vec<str> = Vec.new()
+    pinned: Option<str> = .None
+    in_progress: Option<Operation> = .None
+    rejected: Vec<Rejected> = Vec.new()
 }
 
-pub fn State.empty() -> State {
-    State { schema: 1, next_id: 1, active: .None, history: [], volumes: [], pinned: .None, in_progress: .None, rejected: [] }
+/// What a deployment runs, whichever service manager runs it.
+@derive(std.Json)
+pub struct Service {
+    name: str
+    manager: str
+    program: str
+    arguments: str
+    folder: str
+    logs: str
+    env: Map<str, str>
+    account: Option<str>
+    /// Still a `secret:` reference; it's only opened to hand it to Windows.
+    password: Option<str>
+    automatic: bool
 }
 
-/// `deployment.json`: what a deployment folder holds.
+/// The record of one deployment. It holds secrets, so it stays out of the app's reach.
 @derive(std.Json)
 pub struct Deployment {
     id: u64
@@ -63,16 +63,13 @@ pub struct Deployment {
     tag: str
     commit: str
     asset: str
-    /// What GitHub published; empty when it had none.
-    digest: str
+    digest: Option<str>
     sha256: str
     score_sha256: str
     config_sha256: str
     created: str
-    /// Linked folders inside `app`, removed before the folder is.
+    /// Linked folders inside the deployment, removed before the folder is.
     links: Vec<str>
-    health: Option<HealthCheck>
+    health: Option<Health>
+    service: Service
 }
-
-@derive(std.Json)
-pub struct HealthCheck { path: str, port: u64 }

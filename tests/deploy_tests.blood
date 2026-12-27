@@ -1,0 +1,376 @@
+namespace tagalong
+
+test "a release goes live with its volume, secret and migration" {
+    provide { std.sys.Host } { assert play("""
+        publish 0.1.0 200 uploads/seed.txt docs/größe.txt
+        poll => live 0.1.0
+        file apps/billing/deployments/1/docs/größe.txt = from
+        app 0.1.0
+        file apps/billing/data/uploads/seed.txt = from
+        poll => idle
+        """) }
+}
+
+test "data survives upgrades and pruning" {
+    provide { std.sys.Host } { assert play("""
+        publish 0.1.0 200
+        poll => live
+        write apps/billing/deployments/1/uploads/invoice.pdf precious
+        publish 0.2.0 200 uploads/invoice.pdf
+        poll => live 0.2.0
+        file apps/billing/deployments/2/uploads/invoice.pdf = precious
+        publish 0.3.0 200
+        poll => live 0.3.0
+        no apps/billing/deployments/1
+        no home/state/billing.1.json
+        file apps/billing/deployments/2/billing.exe = 0.2.0
+        file apps/billing/data/uploads/invoice.pdf = precious
+        """) }
+}
+
+test "a sick version is replaced by the old one and not tried again" {
+    provide { std.sys.Host } { assert play("""
+        publish 0.1.0 200
+        poll => live
+        publish 0.2.0 500
+        poll => failed: /health answered HTTP 500 after 3 seconds
+        app 0.1.0
+        poll => idle
+        publish 0.3.0 200 crashes
+        poll => failed: the service isn't running after 3 seconds
+        app 0.1.0
+        publish 0.4.0 200
+        poll => live 0.4.0
+        """) }
+}
+
+test "a failed migration never stops the running version" {
+    provide { std.sys.Host } { assert play("""
+        publish 0.1.0 200
+        poll => live
+        write sim/starts none
+        publish 0.2.0 200 release-fails
+        poll => failed: the release command failed
+        file sim/starts = none tagalong-billing-release
+        app 0.1.0
+        no apps/billing/deployments/2
+        """) }
+}
+
+test "a migration that couldn't start doesn't count as done" {
+    provide { std.sys.Host } { assert play("""
+        publish 0.1.0 200
+        fail glitch start 1
+        poll => error: glitch at start
+        app nothing
+        poll => live 0.1.0
+        """) }
+}
+
+test "a migration that hangs is stopped, also after a crash" {
+    for (cause, want) in [("config release_timeout = 1", "failed: the release command took longer"), ("fail cut state 1", "error")] {
+        provide { std.sys.Host } { assert play("""
+            publish 0.1.0 200 release-hangs
+            $cause
+            poll => $want
+            reboot
+            withdraw 0.1.0
+            poll => idle
+            file sim/tagalong-billing-release.state = done
+            """) }
+    }
+}
+
+test "a tampered download is refused" {
+    provide { std.sys.Host } { assert play("""
+        publish 0.1.0 200
+        poll => live
+        publish 0.2.0 200
+        write sim/billing_0.2.0.zip evil
+        poll => error: billing_0.2.0.zip doesn't match GitHub's digest
+        app 0.1.0
+        """) }
+}
+
+test "a power cut at any step is undone, and the version still deploys later" {
+    // Every call the agent makes, and more, so the loop runs off the end of each.
+    for op in ["secure", "grant", "link", "unlink", "apply", "start", "stop", "state", "remove"] {
+        for nth in 1..=5 {
+            provide { std.sys.Host } { assert play("""
+                publish 0.1.0 200 uploads/a.txt uploads/b.txt
+                poll => live
+                write apps/billing/data/uploads/a.txt precious
+                config service.name = "other"
+                publish 0.2.0 200
+                fail cut $op $nth
+                poll
+                reboot
+                withdraw 0.2.0
+                poll
+                publish 0.2.0 200
+                deploy => live 0.2.0
+                file sim/other.state = running
+                no sim/tagalong-billing.state
+                file apps/billing/data/uploads/a.txt = precious
+                """) }
+        }
+    }
+}
+
+test "recovery alone brings the old version back" {
+    for cut in ["apply 2", "start 2", "stop 3", "state 2"] {
+        provide { std.sys.Host } { assert play("""
+            publish 0.1.0 200
+            poll => live
+            publish 0.2.0 200
+            fail cut $cut
+            poll => error
+            reboot
+            withdraw 0.2.0
+            poll => idle
+            app 0.1.0
+            no apps/billing/deployments/2
+            """) }
+    }
+}
+
+test "a power cut or a full disk leaves no half-filled volume" {
+    for trouble_ in ["fail cut secure 4", "fail cut grant 3", "fail cut link 1", "write sim/disk-full yes"] {
+        provide { std.sys.Host } { assert play("""
+            publish 0.1.0 200 uploads/a.txt uploads/b.txt
+            $trouble_
+            poll => error
+            reboot
+            write sim/disk-full x
+            remove sim/disk-full
+            poll => live 0.1.0
+            file apps/billing/data/uploads/a.txt = from
+            file apps/billing/data/uploads/b.txt = from
+            """) }
+    }
+}
+
+test "a glitch after the old version stopped brings it back in the same run" {
+    provide { std.sys.Host } { assert play("""
+        publish 0.1.0 200
+        poll => live
+        publish 0.2.0 200
+        fail glitch apply 2
+        poll => error: glitch at apply
+        app 0.1.0
+        poll => live 0.2.0
+        """) }
+}
+
+test "a folder that can't be deleted neither restarts the app nor blocks deploys" {
+    provide { std.sys.Host } { assert play("""
+        publish 0.1.0 200
+        poll => live
+        publish 0.2.0 500
+        write sim/stuck yes
+        poll => failed
+        write sim/starts none
+        poll => idle
+        poll => idle
+        file sim/starts = none
+        remove sim/stuck
+        publish 0.3.0 200
+        poll => live 0.3.0
+        no apps/billing/deployments/2
+        file apps/billing/deployments/1/billing.exe = 0.1.0
+        """) }
+}
+
+test "links that can't be removed keep their deployment" {
+    provide { std.sys.Host } { assert play("""
+        publish 0.1.0 200
+        poll => live
+        publish 0.2.0 200
+        poll => live
+        publish 0.3.0 200
+        fail glitch unlink 1
+        poll => live 0.3.0
+        file apps/billing/deployments/1/billing.exe = 0.1.0
+        publish 0.4.0 200
+        poll => live 0.4.0
+        no apps/billing/deployments/1
+        """) }
+}
+
+test "rollback and named deploys stay until unpinned" {
+    provide { std.sys.Host } { assert play("""
+        publish 0.1.0 200
+        poll => live
+        publish 0.2.0 200
+        poll => live
+        rollback => live 0.1.0
+        poll => idle
+        app 0.1.0
+        unpin
+        poll => live 0.2.0
+        write sim/stuck yes
+        deploy 0.1.0 => live 0.1.0
+        poll => idle
+        deploy => live 0.2.0
+        """) }
+}
+
+test "an app that isn't automatic waits for a named deploy" {
+    provide { std.sys.Host } { assert play("""
+        publish 0.1.0 200
+        config automatic = false
+        poll => idle
+        deploy 0.1.0 => live 0.1.0
+        """) }
+}
+
+test "an import can be repeated until it works, and never overwrites" {
+    provide { std.sys.Host } { assert play("""
+        write old/a.txt a
+        write old/b.txt b
+        write sim/disk-full yes
+        import old => error
+        no apps/billing/data/uploads
+        remove sim/disk-full
+        remove old/a.txt
+        import old => idle
+        no apps/billing/data/uploads/a.txt
+        file apps/billing/data/uploads/b.txt = b
+        import old => error
+        publish 0.1.0 200 uploads/b.txt
+        poll => live
+        file apps/billing/data/uploads/b.txt = b
+        """) }
+}
+
+test "an existing volume is never opened again, and a missing one stops the deploy" {
+    provide { std.sys.Host } { assert play("""
+        publish 0.1.0 200
+        poll => live
+        publish 0.2.0 200 uploads/evil.dll
+        fail glitch grant 1
+        poll => live 0.2.0
+        no apps/billing/data/uploads/evil.dll
+        remove apps/billing/data/uploads
+        publish 0.3.0 200
+        poll => error: volume
+        app 0.2.0
+        """) }
+}
+
+test "a zip that can't be laid out is rejected once" {
+    provide { std.sys.Host } { assert play("""
+        publish 0.1.0 200 uploads
+        poll => failed: volume uploads is a file in the zip, not a folder
+        publish 0.2.0 200 x/y X
+        poll => failed: the zip uses X as a file and as a folder
+        publish 0.3.0 200 a.txt A.txt
+        poll => failed: the zip holds A.txt twice
+        poll => idle
+        """) }
+    for bad in ["../evil", "a/../../evil", "C:/evil", "..\\evil", "/evil", "nul"] {
+        provide { std.sys.Host } { assert play("publish 0.1.0 200 $bad\npoll => failed: `\nno apps/billing/deployments/1") }
+    }
+}
+
+test "changing the manager, name and account moves the service, and rollback moves it back" {
+    for manager in ["native", "nssm", "winsw"] {
+        provide { std.sys.Host } { assert play("""
+            publish 0.1.0 200
+            poll => live
+            config service.manager = "$manager"; service.name = "Billing"; service.account = 'ACME\\svc'; service.password = "secret:account"
+            write home/secrets/account sealed:hunter2
+            write home/bin/nssm.exe x
+            publish 0.2.0 200
+            poll => live 0.2.0
+            file sim/billing.json = {
+            lacks home/state/billing.2.json hunter2
+            no sim/tagalong-billing.state
+            file sim/billing.state = running
+            rollback => live 0.1.0
+            app 0.1.0
+            no sim/billing.state
+            publish 0.3.0 500
+            deploy 0.3.0 => failed
+            app 0.1.0
+            no sim/billing.state
+            """) }
+    }
+}
+
+test "configuration mistakes never touch the live app, or anyone else's service" {
+    for (config, want) in [
+        ("service.name = \"Spooler\"", "error: service Spooler already exists")
+        ("service.manager = \"nssm\"", "error: nssm.exe is missing")
+        ("service.account = \"x\"; service.password = \"secret:none\"", "error: secret `none` doesn't exist")
+        ("service.name = \"Tagalong-billing-release\"", "error")
+    ] {
+        provide { std.sys.Host } { assert play("""
+            publish 0.1.0 200
+            poll => live
+            write sim/spooler.state running
+            write sim/starts none
+            config $config
+            publish 0.2.0 200
+            poll => $want
+            app 0.1.0
+            file sim/starts = none
+            file sim/spooler.state = running
+            """) }
+    }
+}
+
+test "a rename that only changes case keeps the service" {
+    provide { std.sys.Host } { assert play("""
+        publish 0.1.0 200
+        poll => live
+        config service.name = "Tagalong-Billing"
+        publish 0.2.0 200
+        poll => live 0.2.0
+        app 0.2.0
+        """) }
+}
+
+test "the old version comes back even when its password is gone" {
+    provide { std.sys.Host } { assert play("""
+        config service.account = "x"; service.password = "secret:account"
+        write home/secrets/account sealed:hunter2
+        publish 0.1.0 200
+        poll => live
+        publish 0.2.0 200
+        fail cut state 2
+        poll => error
+        reboot
+        remove home/secrets/account
+        withdraw 0.2.0
+        poll => idle
+        app 0.1.0
+        """) }
+}
+
+test "a rejection is remembered even when cleaning up fails" {
+    provide { std.sys.Host } { assert play("""
+        publish 0.1.0 200 release-fails
+        fail glitch stop 2
+        poll => error: glitch at stop
+        poll => idle
+        """) }
+}
+
+test "a release command that disappears is tried again" {
+    provide { std.sys.Host } { assert play("""
+        publish 0.1.0 200 release-vanishes
+        poll => error: the release command's service disappeared
+        poll => error
+        """) }
+}
+
+test "native services keep secrets off the command line" {
+    provide { std.sys.Host } { assert play("""
+        config service.manager = "native"
+        publish 0.1.0 200 secret-in-command
+        poll => error: with service.manager = "native"
+        config service.manager = "winsw"
+        deploy => live 0.1.0
+        """) }
+}

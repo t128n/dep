@@ -1,0 +1,136 @@
+namespace tagalong
+
+pub fn home() -> str needs { std.sys.Env } { std.sys.Env.var("TAGALONG_HOME") ?? "C:\\ProgramData\\tagalong" }
+pub fn apps() -> str needs { std.sys.Env } { std.sys.Env.var("TAGALONG_APPS") ?? "C:\\apps" }
+
+/// One app: its name, Tagalong's own folder and `C:\apps\<name>`.
+pub struct App { name: str, root: str, folder: str }
+
+pub fn App.config(a: App) -> str { under(a.root, "apps/${a.name}.toml") }
+pub fn App.log(a: App) -> str { under(a.root, "logs/${a.name}.log") }
+/// `.json` is the state, `.<id>.json` the record of a deployment.
+pub fn App.state(a: App, suffix: str) -> str { under(a.root, "state/${a.name}$suffix") }
+pub fn App.record(a: App, id: u64) -> str { a.state(".$id.json") }
+pub fn App.deployment(a: App, id: u64) -> str { under(a.folder, "deployments/$id") }
+pub fn App.logs(a: App) -> str { under(a.folder, "logs") }
+/// Holds the volumes. Only the folders inside it are writable, so an app can't replace one with a
+/// link that the agent would follow.
+pub fn App.data(a: App) -> str { under(a.folder, "data") }
+/// The local group that the app's accounts belong to and its folders admit.
+pub fn App.group(a: App) -> str { "tagalong-${a.name}" }
+
+/// Joins with this system's separator, which services and folder links insist on.
+pub fn under(base: str, path: str) -> str {
+    let full = "$base/$path"
+    if std.path.host_flavor() is .Windows { full.replace("/", "\\") } else { full }
+}
+
+pub fn above(path: str) -> str { std.path.parent_in(std.path.host_flavor(), path) catch { _ => path.clone() } }
+
+pub fn io(e: std.sys.IoError) -> Fault {
+    let why = match e.kind {
+        .NotFound => "not found",
+        .Denied => "access denied (is this running as an administrator?)",
+        .WouldBlock => "in use by another tagalong process",
+        .Other { code } => "error $code",
+        _ => "can't be used",
+    }
+    trouble("${e.path}: $why")
+}
+
+pub fn exists(path: str) -> bool needs { std.sys.Fs } fails { Fault } { std.sys.Fs.exists(path) catch { e => fail io(e) } }
+pub fn list(path: str) -> Vec<std.sys.DirEntry> needs { std.sys.Fs } fails { Fault } { std.sys.Fs.list(path) catch { e => fail io(e) } }
+pub fn make_dir(path: str) needs { std.sys.Fs } fails { Fault } { std.sys.Fs.make_dir_all(path) catch { e => fail io(e) } }
+/// Links inside the folder are removed, never followed.
+pub fn remove_dir(path: str) needs { std.sys.Fs } fails { Fault } { std.sys.Fs.remove_tree(path) catch { e => fail io(e) } }
+
+pub fn read_file(path: str) -> str needs { std.sys.Fs } fails { Fault } {
+    let bytes = std.sys.Fs.read(path) catch { e => fail io(e) }
+    std.text.from_utf8(bytes) catch { _ => fail trouble("$path isn't UTF-8 text") }
+}
+
+/// Replaces a file in one step, so a crash leaves the old one or the new one.
+pub fn save_file(path: str, text: str) needs { std.sys.Fs } fails { Fault } {
+    std.sys.Fs.write_durable(path, text, .Stable) catch { e => fail io(e) }
+}
+
+pub fn load<T: std.Json>(path: str) -> T needs { std.sys.Fs } fails { Fault } {
+    let text = read_file(path)?
+    std.json.decode<T>(text) catch { std.json.Bad { .. } => fail trouble("$path is damaged; fix or restore it") }
+}
+
+pub fn save<T: std.Json>(path: str, value: T) needs { std.sys.Fs } fails { Fault } {
+    let text = std.json.encode(value)
+    save_file(path, std.json.format_pretty(text) catch { _ => text })?
+}
+
+/// Prints a line and appends it to the app's log.
+pub fn say(a: App, message: str) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    let line = "${std.time.format_rfc3339(std.sys.Clock.wall())} ${a.name}: ${message.replace("\r", "").replace("\n", " | ")}\n"
+    let _ = try std.sys.Stdio.write_out(line)
+    let _ = try {
+        let fd: std.os.Fd = std.sys.Fs.open(a.log(), .Append)?
+        defer std.sys.Fs.close_quiet(move fd)
+        std.sys.Fs.write_all(fd, line)?
+    }
+}
+
+pub fn file_sha256(path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd: std.os.Fd = std.sys.Fs.open(path, .Read)?
+    defer std.sys.Fs.close_quiet(move fd)
+    let hash = std.crypto.Sha256.new()
+    let chunk = std.bytes.Bytes.new()
+    while std.sys.Fs.read_some(fd, mut chunk)? > 0 {
+        hash.update(chunk)
+        chunk.clear()
+    }
+    std.enc.hex_32(hash.finish())
+}
+
+pub fn text_sha256(text: str) -> str { std.enc.hex_32(std.crypto.sha256(text)) }
+
+/// Copies a folder, or compares every file in it with an earlier copy.
+pub fn copy_tree(from: str, to: str, compare: bool) needs { std.sys.Fs } fails { std.sys.IoError, Fault } {
+    std.sys.Fs.make_dir_all(to)?
+    for e in std.sys.Fs.list(from)? {
+        let a = under(from, e.name)
+        let b = under(to, e.name)
+        if e.kind is .Dir { copy_tree(a, b, compare)?; continue }
+        if !(e.kind is .File) { fail trouble("$a isn't a file or folder") }
+        if !compare { let _ = std.sys.Fs.copy_file(a, b)? }
+        else if file_sha256(a)? != file_sha256(b)? { fail trouble("$a changed while it was copied; stop the old app and try again") }
+    }
+}
+
+const GIB: u64 = 1_073_741_824
+
+/// Unpacks a release zip. Every path is checked before anything is written.
+pub fn unzip(archive: str, dest: str, strip: u64) needs { std.sys.Fs } fails { Fault } {
+    let raw = std.sys.Fs.read(archive) catch { e => fail io(e) }
+    let options = zip.Options { max_entries: 500_000, max_archive_bytes: GIB, max_entry_bytes: GIB, max_inflated_bytes: 4 * GIB, max_inflate_bytes: GIB }
+    let opened = zip.Archive.from_bytes_with(raw, options) catch { e => fail reject("can't read the zip: $e") }
+    // Lowercase, because Windows folds case. A folder's name ends with `/`.
+    let seen: Set<str> = Set.new()
+    let files: Map<u64, str> = Map.new()
+    for i in 0..opened.entries().len() {
+        let entry = opened.entries()[i]
+        // The high half of the attributes is the Unix mode when a Unix tool made the zip.
+        if entry.external_attrs / 65536 / 4096 == 10 { fail reject("the zip holds a symbolic link: ${entry.path}") }
+        let name = entry.path.replace("\\", "/")
+        let parts = safe_relative(std.text.strip_suffix(name, "/") catch { _ => name })?.split("/")
+        if name.ends_with("/") { continue }
+        if parts.len() <= strip { fail reject("`strip = $strip` would drop the file $name") }
+        let path = std.text.join(parts.slice(strip, parts.len()), "/")
+        if !seen.insert(std.text.lower(path)) { fail reject("the zip holds $path twice") }
+        for depth in strip + 1..parts.len() { let _ = seen.insert("${std.text.lower(std.text.join(parts.slice(strip, depth), "/"))}/") }
+        files.insert(i, path)
+    }
+    for path in files.values() { if seen.contains("${std.text.lower(path)}/") { fail reject("the zip uses $path as a file and as a folder") } }
+    make_dir(dest)?
+    for i in files.keys() {
+        let path = files.lookup(i) ?? continue
+        let bytes = opened.bytes_at(i, options) catch { e => fail reject("can't unpack $path: $e") }
+        make_dir(above(under(dest, path)))?
+        std.sys.Fs.write(under(dest, path), bytes) catch { e => fail io(e) }
+    }
+}
