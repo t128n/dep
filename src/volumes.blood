@@ -1,0 +1,71 @@
+namespace tagalong
+
+pub fn App.volume(a: App, config: Config, resource: str) -> str {
+    let settings = config.resources.get_cloned(resource) ?? Map.new()
+    settings.get_cloned("path") ?? under(a.data(), resource)
+}
+
+/// Locks down the app's folder. The rules come before any content, so nothing is ever written
+/// where others can reach it.
+pub fn App.secure_folder(a: App) needs { std.sys.Fs, Windows } fails { Error } {
+    Windows.secure(a.folder, .Some(a.group()))?
+    make_folder(a.data())?
+}
+
+/// Creates a folder for the app to write to, filled from `seed`. It's built under another name that
+/// only administrators can open and renamed when it's complete, so a crash never leaves half of it.
+/// An existing volume is never opened again. Returns whether it was created.
+pub fn Session.ensure_volume(mut s: Session, path: str, seed: Option<str>) -> bool needs { Machine } fails { Error } {
+    let is_known = s.state.volumes.contains(path)
+    let building = "$path.new"
+    if exists(path)? {
+        if is_known { return false }
+        fail .Server("$path exists, but Tagalong didn't create it; move it away and use `tagalong import`")
+    }
+    if is_known && !exists(building)? {
+        fail .Server("volume $path is missing; put it back, or remove it from ${s.app.state_file()} to start empty")
+    }
+    remove_folder(building)?
+    if !exists(above(path))? { Windows.secure(above(path), .None)? }
+    Windows.secure(building, .None)?
+    if !is_known {
+        s.state.volumes.push(path.clone())
+        s.save()?
+    }
+    if seed is .Some(from) { copy_folder(from, building)? }
+    Windows.grant(building, s.app.group())?
+    std.sys.Fs.rename(building, path) catch { e => fail Error.from_io(e) }
+    true
+}
+
+/// Links the recipe's volumes into a deployment. They outlive it.
+pub fn Session.mount(mut s: Session, config: Config, recipe: Recipe, folder: str) needs { Machine } fails { Error } {
+    for (target, resource) in recipe.volumes.entries() {
+        let inside = under(folder, target)
+        let is_shipped = exists(inside)?
+        if is_shipped {
+            let info = std.sys.Fs.lstat(inside) catch { e => fail Error.from_io(e) }
+            if !(info.kind is .Dir) { fail .Release("volume $target is a file in the zip, not a folder") }
+        }
+        let volume = s.app.volume(config, resource)
+        let is_new = s.ensure_volume(volume, if is_shipped { .Some(inside.clone()) } else { .None })?
+        if is_shipped {
+            s.app.say(if is_new { "filled volume `$resource` from $target in the zip" } else { "kept volume `$resource`; ignored $target in the zip" })
+            remove_folder(inside)?
+        }
+        make_folder(above(inside))?
+        Windows.link(inside, volume)?
+    }
+}
+
+/// Creates a volume from existing data, before an app's first deployment.
+pub fn Session.import_volume(mut s: Session, resource: str, from: str) -> Outcome needs { Machine } fails { Error } {
+    if !is_valid_name(resource) { fail .Server("`$resource` isn't a valid resource name") }
+    let volume = s.app.volume(s.app.config()?, resource)
+    if exists(volume)? { fail .Server("$volume already exists; Tagalong won't overwrite it") }
+    if !exists(from)? { fail .Server("$from doesn't exist") }
+    s.app.secure_folder()?
+    let _ = s.ensure_volume(volume, .Some(from.clone()))?
+    s.app.say("imported $from into volume `$resource`")
+    .Idle
+}

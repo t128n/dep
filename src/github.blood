@@ -1,115 +1,56 @@
 namespace tagalong
 
-const SECOND: u64 = 1_000_000_000
+/// One repository on github.com, a tenant on ghe.com or a GitHub Enterprise Server.
+pub struct GitHub { pub host: str, pub repo: str, pub token: Option<str> }
 
-/// Runs `program`, feeds it `input` and returns what it printed. Secrets go through `input`,
-/// because other users can read a command line.
-pub fn exec(program: str, args: Vec<str>, input: str, timeout_s: u64) -> str needs { std.sys.Process } fails { Fault } {
-    let cmd = std.sys.command(program)
-    for a in args { std.sys.arg(mut cmd, a) }
-    std.sys.timeout(mut cmd, timeout_s * SECOND)
-    let out = try {
-        let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?
-        // A program that exits before reading everything is reported by its exit code below.
-        let _ = try child.write_all(input)
-        child.close_stdin()
-        child.close()?
-    } catch { std.sys.IoError { kind, .. } => fail trouble("can't run $program: $kind") }
-    if out.timed_out { fail trouble("$program took longer than $timeout_s seconds") }
-    if out.status != (std.sys.Exit.Code { code: 0 }) { fail trouble(out.stderr.trim()) }
-    out.stdout
-}
+/// The last list GitHub sent, kept beside its ETag so a 304 still has a list to plan from.
+@derive(std.Json)
+struct GitHub.Cache { source: str, etag: Option<str>, releases: Vec<Release> }
 
-pub struct Reply { status: u64, etag: str, body: str, wait: str }
-
-/// The network. `Curl` is the real one; tests bring their own.
-pub service Fetch {
-    fn get(url: str, accept: str, token: Option<str>, etag: str) -> Reply fails { Fault };
-    fn download(url: str, token: Option<str>, dest: str) fails { Fault };
-    /// The HTTP status of a local health check; 0 when nothing answers.
-    fn probe(health: Health) -> u64;
-}
-
-fn system(path: str) -> str needs { std.sys.Env } { under(std.sys.Env.var("SystemRoot") ?? "C:\\Windows", "System32/$path") }
-
-fn curl(args: Vec<str>, input: str, timeout_s: u64) -> str needs { std.sys.Process, std.sys.Env } fails { Fault } {
-    let all: Vec<str> = ["-q", "--silent", "--show-error", "--max-time", "$timeout_s"]
-    for a in args { all.push(a.clone()) }
-    exec(if std.sys.host_is_windows() { system("curl.exe") } else { "/usr/bin/curl" }, all, input, timeout_s + 30)?
-}
-
-/// Asks for a URL. The headers go through stdin, because they hold the token.
-fn https(url: str, headers: Vec<str>, token: Option<str>, more: Vec<str>, timeout_s: u64) -> str needs { std.sys.Process, std.sys.Env } fails { Fault } {
-    let input = "${std.text.join(headers, "\n")}\n"
-    if token is .Some(t) { input.push("Authorization: Bearer $t\n") }
-    if !url.starts_with("https://") || has_any(url, "") || has_any(token ?? "", "") { fail trouble("refusing a URL that isn't https, or a token with control characters") }
-    let args: Vec<str> = ["--proto", "=https", "--proto-redir", "=https", "--connect-timeout", "20", "--globoff", "--user-agent", "tagalong", "--header", "@-", "--url", url.clone()]
-    for m in more { args.push(m.clone()) }
-    curl(args, input, timeout_s)?
-}
-
-/// Splits `curl --include` output into its headers and body.
-fn parse_reply(raw: str, now: u64) -> Reply fails { Fault } {
-    let cut = raw.split_once("\r\n\r\n") catch { _ => fail trouble("curl returned no HTTP headers") }
-    let headers: Map<str, str> = Map.new()
-    for line in cut.before.split("\r\n") {
-        let h = line.split_once(":") catch { _ => continue }
-        headers.insert(std.text.lower(h.before), h.after.trim())
-    }
-    let status = std.num.parse_u64(cut.before.split("\r\n")[0].split(" ")[1]) catch { _ => 0 }
-    let reset = std.num.parse_u64(headers.lookup("x-ratelimit-reset") ?? "") catch { _ => 0 }
-    let limited = headers.lookup("x-ratelimit-remaining") == .Some("0") && reset > now
-    let wait = headers.lookup("retry-after") ?? if limited { "${reset - now}" } else { "" }
-    Reply { status, etag: headers.lookup("etag") ?? "", body: cut.after, wait }
-}
-
-pub layer Curl: Fetch needs { std.sys.Process, std.sys.Env, std.sys.Clock } {
-    fn get(url: str, accept: str, token: Option<str>, etag: str) -> Reply fails { Fault } {
-        // curl leaves out a header without a value.
-        let raw = https(url, ["Accept: $accept", "X-GitHub-Api-Version: 2022-11-28", "If-None-Match: $etag"], token, ["--include", "--suppress-connect-headers"], 60)?
-        parse_reply(raw, (std.sys.Clock.wall().ns / 1_000_000_000).to_u64())?
-    }
-    fn download(url: str, token: Option<str>, dest: str) fails { Fault } {
-        let _ = https(url, ["Accept: application/octet-stream"], token, ["--location", "--max-redirs", "5", "--fail", "--output", dest.clone()], 1800)?
-    }
-    fn probe(health: Health) -> u64 {
-        let sink = if std.sys.host_is_windows() { "NUL" } else { "/dev/null" }
-        let args: Vec<str> = ["--noproxy", "*", "--proto", "=http", "--output", sink, "--write-out", "%{http_code}", "http://127.0.0.1:${health.port}${health.path}"]
-        std.num.parse_u64(curl(args, "", 5) catch { _ => return 0 }) catch { _ => 0 }
-    }
-}
-
-/// Asks the REST API of github.com, a tenant on ghe.com or a GitHub Enterprise Server.
-fn ask(config: Config, path: str, accept: str, token: Option<str>, etag: str) -> Reply needs { Fetch } fails { Fault } {
-    let root = if config.host == "github.com" || config.host.ends_with(".ghe.com") { "https://api.${config.host}" } else { "https://${config.host}/api/v3" }
-    let reply = Fetch.get("$root/repos/${config.repo}/$path", accept, token, etag)?
+fn GitHub.request(g: GitHub, path: str, accept: str, etag: Option<str>) -> Reply needs { Network } fails { Error } {
+    let is_cloud = g.host == "github.com" || g.host.ends_with(".ghe.com")
+    let api = if is_cloud { "https://api.${g.host}" } else { "https://${g.host}/api/v3" }
+    let reply = Network.get(Request { url: "$api/repos/${g.repo}/$path", accept: accept.clone(), token: g.token.clone(), etag: etag.clone() })?
     let why = match reply.status {
-        200 | 304 => return reply,
-        401 => "the token is wrong or expired",
-        403 | 429 => "access denied or rate limited",
-        404 => "not found, or the token can't see it",
-        301 | 302 | 307 | 308 => "moved; update `repo`",
-        _ => "unexpected answer",
+        200 | 304 => return reply
+        401 => "the token is wrong or expired"
+        403 | 429 => "access denied or rate limited"
+        404 => "not found, or the token can't see it"
+        301 | 302 | 307 | 308 => "moved; update `repo`"
+        _ => "unexpected answer"
     }
-    let wait = if reply.wait.is_empty() { "" } else { "; GitHub asked to wait ${reply.wait} seconds" }
-    fail trouble("GitHub, ${config.repo}/$path: HTTP ${reply.status}, $why$wait")
+    let wait = if reply.wait is .Some(seconds) { "; GitHub asked to wait $seconds seconds" } else { "" }
+    fail .Server("GitHub, ${g.repo}/$path: HTTP ${reply.status}, $why$wait")
 }
 
-/// The release list, from GitHub or from the cache when nothing changed.
-pub fn releases(a: App, config: Config, token: Option<str>) -> Vec<Release> needs { std.sys.Fs, Fetch } fails { Fault } {
-    let source = "${config.host}/${config.repo}"
-    let none = Cache { source, etag: "", releases: [] }
-    let saved = load<Cache>(a.state(".releases.json")) catch { _ => none.clone() }
-    let cache = if saved.source == none.source { saved } else { none }
-    let reply = ask(config, "releases?per_page=100", "application/vnd.github+json", token, cache.etag)?
-    if reply.status == 304 { return cache.releases }
-    let list = std.json.decode<Vec<Release>>(reply.body) catch { std.json.Bad { .. } => fail trouble("GitHub sent an unexpected release list") }
-    save(a.state(".releases.json"), Cache { source: cache.source, etag: reply.etag, releases: list.clone() })?
-    list
+/// The release list, from GitHub or from the file `cache` when nothing changed.
+pub fn GitHub.releases(g: GitHub, cache: str) -> Vec<Release> needs { std.sys.Fs, Network } fails { Error } {
+    let source = "${g.host}/${g.repo}"
+    let known = GitHub.Cache { source: source.clone(), etag: .None, releases: [] }
+    if exists(cache)? {
+        // A damaged cache only costs one full answer.
+        let saved = (try load<GitHub.Cache>(cache)).ok() ?? known.clone()
+        if saved.source == source { known = saved }
+    }
+    let reply = g.request("releases?per_page=100", "application/vnd.github+json", known.etag)?
+    if reply.status == 304 { return known.releases }
+    let releases = std.json.decode<Vec<Release>>(reply.body) catch { std.json.Bad { .. } => fail .Server("GitHub sent an unexpected release list") }
+    save(cache, GitHub.Cache { source, etag: reply.etag, releases: releases.clone() })?
+    releases
 }
 
-pub fn commit_of(config: Config, token: Option<str>, tag: str) -> str needs { Fetch } fails { Fault } {
+pub fn GitHub.commit_of(g: GitHub, tag: str) -> str needs { Network } fails { Error } {
     let path = "commits/"
     std.enc.push_percent(mut path, tag, .Component)
-    ask(config, path, "application/vnd.github.sha", token, "")?.body.trim()
+    g.request(path, "application/vnd.github.sha", .None)?.body.trim()
+}
+
+/// Downloads an asset and checks it against GitHub's digest. Returns its SHA-256.
+pub fn GitHub.download(g: GitHub, asset: Release.Asset, dest: str) -> str needs { std.sys.Fs, Network } fails { Error } {
+    Network.download(Request { url: asset.url.clone(), accept: "application/octet-stream", token: g.token.clone() }, dest)?
+    let sha256 = file_sha256(dest)?
+    if asset.digest is .Some(digest) {
+        if digest != "sha256:$sha256" { fail .Server("${asset.name} doesn't match GitHub's digest: expected $digest, got sha256:$sha256") }
+    }
+    sha256
 }

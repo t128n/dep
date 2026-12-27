@@ -374,3 +374,15 @@ test "native services keep secrets off the command line" {
         deploy => live 0.1.0
         """) }
 }
+
+test "a version that can't start is rejected, not tried again" {
+    provide { std.sys.Host } { assert play("""
+        publish 0.1.0 200
+        poll => live
+        publish 0.2.0 200
+        fail glitch start 2
+        poll => failed: glitch at start
+        app 0.1.0
+        poll => idle
+        """) }
+}

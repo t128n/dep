@@ -1,0 +1,61 @@
+namespace tagalong
+
+const ONE_DAY: u64 = 86_400
+
+/// `apps\<name>.toml`: how this server follows one repository.
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+pub struct Config {
+    pub repo: str
+    pub asset: str
+    pub host: str = "github.com"
+    pub token: Option<str> = .None
+    pub tag: str = "v{version}"
+    /// A recipe on this server, used instead of the `score.yaml` in the zip.
+    pub score: Option<str> = .None
+    pub strip: u64 = 0
+    pub keep: u64 = 3
+    /// In seconds, like `release_timeout`.
+    pub health_timeout: u64 = 60
+    pub release_timeout: u64 = 600
+    pub allow_missing_digest: bool = false
+    /// False keeps polls from deploying; `tagalong deploy` still works.
+    pub automatic: bool = true
+    pub service: Config.Service = Config.Service {}
+    pub resources: Map<str, Map<str, str>> = Map.new()
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+pub struct Config.Service {
+    pub manager: Service.Manager = .Winsw
+    pub name: Option<str> = .None
+    pub account: Option<str> = .None
+    pub password: Option<str> = .None
+}
+
+pub fn Config.parse(text: str) -> Config fails { Error } {
+    let doc = toml.parse(text) catch { toml.Error { line, msg, .. } => fail .Server("line $line: $msg") }
+    let settings = std.json.Value.parse(toml.encode_json(doc, false)) catch { std.json.Bad { .. } => fail .Server("can't be read") }
+    let config = decode_settings<Config>(settings) catch { e => fail e.on_server() }
+    config.validate()?
+    config
+}
+
+fn is_repo(repo: str) -> bool {
+    let parts = repo.split("/")
+    parts.len() == 2 && (parts.all { part => only_has(part, "-_.") && !part.trim_matches(".").is_empty() })
+}
+
+pub fn Config.validate(c: Config) fails { Error } {
+    if !is_repo(c.repo) { fail .Server("`repo` must look like owner/name") }
+    if !only_has(c.host, "-.:") { fail .Server("`host` must be a host name such as acme.ghe.com") }
+    if c.tag.split("{version}").len() != 2 { fail .Server("`tag` must contain {version} once") }
+    if c.asset.is_empty() { fail .Server("`asset` is empty") }
+    if c.keep == 0 { fail .Server("`keep` must be at least 1") }
+    if c.health_timeout > ONE_DAY || c.release_timeout > ONE_DAY { fail .Server("timeouts can't exceed a day") }
+    if c.service.name is .Some(name) {
+        if name.len() > 80 || !only_has(name, "-_.") { fail .Server("service.name may hold letters, digits, `-`, `_` and `.`") }
+    }
+    if c.service.password.is_some() && c.service.account.is_none() { fail .Server("service.password needs service.account") }
+}

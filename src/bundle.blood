@@ -1,0 +1,49 @@
+namespace tagalong
+
+const GIB: u64 = 1_073_741_824
+/// The type bits of a Unix file mode, and their value for a symbolic link.
+const FILE_TYPE: u32 = 0o170000
+const SYMBOLIC_LINK: u32 = 0o120000
+
+/// Unpacks a release zip without its first `strip` folders. Every path is checked before anything
+/// is written.
+pub fn unzip(archive: str, dest: str, strip: u64) needs { std.sys.Fs } fails { Error } {
+    let raw = std.sys.Fs.read(archive) catch { e => fail Error.from_io(e) }
+    let options = zip.Options {
+        max_entries: 500_000, max_archive_bytes: GIB, max_entry_bytes: GIB, max_inflated_bytes: 4 * GIB, max_inflate_bytes: GIB
+    }
+    let opened = zip.Archive.from_bytes_with(raw, options) catch { e => fail .Release("can't read the zip: $e") }
+    let files = layout(opened, strip)?
+    make_folder(dest)?
+    for (i, path) in files.entries() {
+        let bytes = opened.bytes_at(i, options) catch { e => fail .Release("can't unpack $path: $e") }
+        make_folder(above(under(dest, path)))?
+        std.sys.Fs.write(under(dest, path), bytes) catch { e => fail Error.from_io(e) }
+    }
+}
+
+/// Where each file of the zip goes, by its entry's index.
+fn layout(archive: zip.Archive, strip: u64) -> Map<u64, str> fails { Error } {
+    let files: Map<u64, str> = Map.new()
+    // Lowercase, because Windows folds case.
+    let names: Set<str> = Set.new()
+    let folders: Set<str> = Set.new()
+    for i in 0..archive.entries().len() {
+        let entry = archive.entries()[i]
+        // The high half of the attributes is the Unix mode when a Unix tool made the zip.
+        if (entry.external_attrs >> 16) & FILE_TYPE == SYMBOLIC_LINK { fail .Release("the zip holds a symbolic link: ${entry.path}") }
+        let name = entry.path.replace("\\", "/")
+        let is_folder = name.ends_with("/")
+        let parts = safe_relative(if is_folder { name[0..name.len() - 1].clone() } else { name })?.split("/")
+        if is_folder { continue }
+        if parts.len() <= strip { fail .Release("`strip = $strip` would drop the file $name") }
+        let path = std.text.join(parts.slice(strip, parts.len()), "/")
+        if !names.insert(std.text.lower(path)) { fail .Release("the zip holds $path twice") }
+        for end in strip + 1..parts.len() { let _ = folders.insert(std.text.lower(std.text.join(parts.slice(strip, end), "/"))) }
+        files.insert(i, path)
+    }
+    for path in files.values() {
+        if folders.contains(std.text.lower(path)) { fail .Release("the zip uses $path as a file and as a folder") }
+    }
+    files
+}

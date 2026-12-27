@@ -1,0 +1,197 @@
+namespace tagalong
+
+const RELEASE_COMMAND: str = "tagalong/release-command"
+
+/// A checked `score.yaml`.
+pub struct Recipe {
+    pub name: str
+    pub command: Vec<str>
+    pub env: Map<str, str>
+    pub health: Option<Health>
+    /// Resource name by folder inside the app, such as `storage/db`.
+    pub volumes: Map<str, str>
+    /// Runs before each switch, such as a migration. Empty when there's none.
+    pub release_command: Vec<str>
+}
+
+/// A local HTTP address that answers with a success once the app is ready.
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+pub struct Health { pub path: str, pub port: u64, pub scheme: str = "HTTP" }
+
+/// The parts of a Score file that Tagalong honours. It refuses the rest instead of ignoring it.
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+struct Score {
+    apiVersion: str
+    metadata: Score.Metadata
+    containers: Map<str, Score.Container>
+    resources: Map<str, std.json.Value> = Map.new()
+    /// Lists ports for other platforms.
+    service: Option<std.json.Value> = .None
+}
+
+/// May hold anything, so unknown keys are fine here.
+@derive(std.Json)
+struct Score.Metadata { name: str, annotations: Map<str, std.json.Value> = Map.new() }
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+struct Score.Container {
+    image: str
+    command: Vec<str>
+    args: Vec<str> = []
+    variables: Map<str, std.json.Value> = Map.new()
+    volumes: Map<str, Score.Mount> = Map.new()
+    readinessProbe: Option<Score.Probe> = .None
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+struct Score.Mount { source: str }
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+struct Score.Probe { httpGet: Health }
+
+pub fn Recipe.parse(text: str) -> Recipe fails { Error } {
+    let options = yaml.Options { allow_duplicate_keys: false, validate_aliases: true, ..yaml.Options.default() }
+    let doc = yaml.Doc.parse_with(text, options) catch { e => fail .Release("score.yaml: $e") }
+    let root = doc.root_id() ?? fail .Release("score.yaml is empty")
+    let score = decode_settings<Score>(yaml_value(doc, root)?)?
+    if score.apiVersion != "score.dev/v1b1" { fail .Release("apiVersion must be score.dev/v1b1") }
+    let containers = score.containers.values()
+    if containers.len() != 1 { fail .Release("Tagalong runs exactly one container per score.yaml") }
+    let container = containers[0].clone()
+    if container.image != "." { fail .Release("image must be \".\": Tagalong runs the files in the zip, not an image") }
+    let command = container.command.clone()
+    if command.is_empty() || command[0].is_empty() { fail .Release("`command` is empty") }
+    for arg in container.args { command.push(arg.clone()) }
+    Recipe {
+        name: score.metadata.name.clone()
+        command
+        env: env_of(container)?
+        health: health_of(container)?
+        volumes: volumes_of(container, score.resources)?
+        release_command: release_command_of(score.metadata)?
+    }
+}
+
+fn env_of(c: Score.Container) -> Map<str, str> fails { Error } {
+    let env: Map<str, str> = Map.new()
+    for (key, value) in c.variables.entries() {
+        if key.is_empty() || key.contains("=") { fail .Release("`$key` isn't a valid variable name") }
+        env.insert(key.clone(), value.as_str() ?? fail .Release("the variable $key must be text; put it in quotes"))
+    }
+    env
+}
+
+fn health_of(c: Score.Container) -> Option<Health> fails { Error } {
+    let health = (c.readinessProbe.clone()?).httpGet
+    if !health.path.starts_with("/") || health.port == 0 || health.port > 65535 || health.scheme != "HTTP" {
+        fail .Release("readinessProbe.httpGet needs a path like /health and a port, over HTTP")
+    }
+    .Some(health)
+}
+
+fn volumes_of(c: Score.Container, resources: Map<str, std.json.Value>) -> Map<str, str> fails { Error } {
+    let volumes: Map<str, str> = Map.new()
+    for (target, mount) in c.volumes.entries() {
+        let name = mount.source.replace("$${resources.", "").replace("}", "")
+        if mount.source != "$${resources.$name}" || !is_valid_name(name) || !resources.contains(name) {
+            fail .Release("volumes.$target.source must be $${resources.NAME}, with NAME under `resources`")
+        }
+        let folder = safe_relative(target)?
+        for (other, used) in volumes.entries() {
+            let a = "${std.text.lower(other)}/"
+            let b = "${std.text.lower(folder)}/"
+            if a.starts_with(b) || b.starts_with(a) { fail .Release("volumes `$other` and `$folder` overlap") }
+            if used == name { fail .Release("resource `$name` is mounted twice") }
+        }
+        volumes.insert(folder, name)
+    }
+    volumes
+}
+
+fn release_command_of(m: Score.Metadata) -> Vec<str> fails { Error } {
+    for key in m.annotations.keys() {
+        if key.starts_with("tagalong/") && key != RELEASE_COMMAND { fail .Release("unknown annotation `$key`") }
+    }
+    let .Some(line) = m.annotations.get_cloned(RELEASE_COMMAND) else { return [] }
+    split_command(line.as_str() ?? fail .Release("the release command must be text"))?
+}
+
+/// YAML as JSON. Quoted text stays text, so `"8080"` never turns into a number.
+fn yaml_value(doc: yaml.Doc, id: yaml.NodeId) -> std.json.Value fails { Error } {
+    let node = doc.resolve(id) ?? fail .Release("score.yaml has a broken alias")
+    let is_map = doc.kind(node) is .Map
+    if is_map || doc.kind(node) is .Seq {
+        let keys: Vec<str> = []
+        let values: Vec<std.json.Value> = []
+        let next = doc.first_child(node)
+        while next is .Some(child) {
+            // The children of a map take turns: a key, then its value.
+            if is_map && keys.len() == values.len() { keys.push(doc.as_str(child) ?? fail .Release("score.yaml keys must be text")) }
+            else { values.push(yaml_value(doc, child)?) }
+            next = doc.next_child(node, child)
+        }
+        return if is_map { .Object { keys: keys.items, values: values.items } } else { .List { items: values.items } }
+    }
+    if doc.scalar_style(node) is .Plain {
+        if doc.is_null(node) { return .Null }
+        if doc.as_bool(node) is .Some(value) { return .Bool { value } }
+        if doc.as_u64(node) is .Some(n) { return std.json.Value.from_u64(n) }
+    }
+    .Str { value: doc.as_str(node) ?? "" }
+}
+
+/// Splits a command line into words. Double quotes keep spaces together; there's no other syntax.
+pub fn split_command(line: str) -> Vec<str> fails { Error } {
+    let words: Vec<str> = []
+    let word: Option<str> = .None
+    let parts = line.replace("\t", " ").split("\"")
+    if parts.len() % 2 == 0 { fail .Release("a command has an unclosed quote") }
+    for i in 0..parts.len() {
+        // Odd parts were inside quotes, and continue the word they touch.
+        let quoted = i % 2 == 1
+        let pieces: Vec<str> = if quoted { [parts[i].clone()] } else { parts[i].split(" ") }
+        for j in 0..pieces.len() {
+            if j > 0 {
+                if word is .Some(done) { words.push(done.clone()) }
+                word = .None
+            }
+            if quoted || !pieces[j].is_empty() { word = .Some("${word ?? ""}${pieces[j]}") }
+        }
+    }
+    if word is .Some(done) { words.push(done.clone()) }
+    words
+}
+
+/// Puts this server's values into every placeholder.
+pub fn Recipe.fill(r: Recipe, values: Map<str, str>) -> Recipe fails { Error } {
+    let env: Map<str, str> = Map.new()
+    for (key, value) in r.env.entries() { env.insert(key.clone(), fill(value, values)?) }
+    Recipe { command: fill_all(r.command, values)?, env, release_command: fill_all(r.release_command, values)?, ..r.clone() }
+}
+
+fn fill_all(texts: Vec<str>, values: Map<str, str>) -> Vec<str> fails { Error } {
+    let out: Vec<str> = []
+    for text in texts { out.push(fill(text, values)?) }
+    out
+}
+
+/// Replaces `${metadata.name}` and `${resources.NAME.KEY}`; `$${` is a literal `${`.
+pub fn fill(text: str, values: Map<str, str>) -> str fails { Error } {
+    let parts = text.split("$${")
+    let out = parts[0].clone()
+    for i in 1..parts.len() {
+        if parts[i - 1].ends_with("$") {
+            out = "${out[0..out.len() - 1]}$${${parts[i]}"
+            continue
+        }
+        let cut = parts[i].split_once("}") catch { NotFound {} => fail .Server("`$text` has an unclosed placeholder") }
+        out.push(values.get_cloned(cut.before) ?? fail .Server("the server config doesn't set `${cut.before}`"))
+        out.push(cut.after)
+    }
+    out
+}

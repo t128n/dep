@@ -1,0 +1,55 @@
+namespace tagalong
+
+const LETTERS_AND_DIGITS: str = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+
+/// Whether `text` holds only ASCII letters, digits and `extra`.
+pub fn only_has(text: str, extra: str) -> bool {
+    !text.is_empty() && text.trim_matches("$LETTERS_AND_DIGITS$extra").is_empty()
+}
+
+/// Whether `text` holds a control character or one of `bad`, which is ASCII.
+pub fn has_any(text: str, bad: str) -> bool {
+    // Bytes, because slicing inside a multi-byte character traps.
+    for i in 0..text.len() {
+        let b = text.byte(i)
+        if b < 32 || std.bytes.count_byte(bad, b) > 0 { return true }
+    }
+    false
+}
+
+/// Names of apps, resources and secrets become names of files, folders and services.
+pub fn is_valid_name(name: str) -> bool {
+    name.len() <= 40 && only_has(name, "-") && name == std.text.lower(name) && !name.starts_with("-") && !name.ends_with("-")
+}
+
+/// Whether two names are the same to Windows, which ignores case.
+pub fn is_same_name(a: str, b: str) -> bool { std.text.lower(a) == std.text.lower(b) }
+
+fn is_device(part: str) -> bool {
+    let stem = std.text.lower(part.split(".")[0])
+    let numbered = stem.len() == 4 && (stem.starts_with("com") || stem.starts_with("lpt"))
+    if numbered { return std.text.is_ascii_digit(stem.byte(3)) }
+    match stem { "con" | "prn" | "aux" | "nul" => true, _ => false }
+}
+
+/// A path from a release that stays inside its folder on Windows, with `/` between its parts.
+pub fn safe_relative(path: str) -> str fails { Error } {
+    let clean = path.replace("\\", "/")
+    for part in clean.split("/") {
+        if part.is_empty() || part.ends_with(".") || part.ends_with(" ") || is_device(part) || has_any(part, ":*?\"<>|") {
+            fail .Release("`$path` isn't a safe relative path")
+        }
+    }
+    clean
+}
+
+/// Joins with this system's separator, which services and folder links insist on.
+pub fn under(base: str, path: str) -> str {
+    let full = "$base/$path"
+    if std.path.host_flavor() is .Windows { full.replace("/", "\\") } else { full }
+}
+
+/// The folder that holds `path`; a root holds itself.
+pub fn above(path: str) -> str {
+    std.path.parent_in(std.path.host_flavor(), path) catch { NotFound {} => path.clone() }
+}

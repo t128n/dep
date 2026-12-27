@@ -1,0 +1,35 @@
+namespace tagalong
+
+/// Why something stopped. `Release` means the release itself is at fault: trying again can't help,
+/// so it's rejected. `Server` is everything else, and the next poll tries again.
+@derive(std.Show)
+pub enum Error { Server(str), Release(str) }
+
+pub fn Error.message(e: Error) -> str { match e { .Server(m) | .Release(m) => m.clone() } }
+
+/// The same message, blamed on the server.
+pub fn Error.on_server(e: Error) -> Error { .Server(e.message()) }
+
+/// The same message, blamed on the release.
+pub fn Error.on_release(e: Error) -> Error { .Release(e.message()) }
+
+pub fn Error.from_io(e: std.sys.IoError) -> Error {
+    let why = match e.kind {
+        .NotFound => "not found"
+        .Denied => "access denied (is this running as an administrator?)"
+        .WouldBlock => "in use by another tagalong process"
+        .Other { code } => "error $code"
+        _ => "can't be used"
+    }
+    .Server("${e.path}: $why")
+}
+
+/// Decodes settings. Their types refuse unknown keys, so a typo never goes unnoticed.
+pub fn decode_settings<T: std.Json>(settings: std.json.Value) -> T fails { Error } {
+    std.json.decode<T>(std.json.encode(settings)) catch { std.json.Bad { field, expected, .. } => {
+        let key = field ?? "the file"
+        if expected == "a known field" { fail .Release("`$key` isn't a setting Tagalong knows") }
+        let wanted = match expected { "str" => "text", "u64" => "a whole number", "Manager" => "winsw, nssm or native", _ => expected }
+        fail .Release("`$key` is missing or isn't $wanted")
+    } }
+}

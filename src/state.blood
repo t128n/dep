@@ -2,74 +2,81 @@ namespace tagalong
 
 /// The deploy stages, named after AWS CodeDeploy's lifecycle events. Everything before
 /// `ApplicationStop` leaves the running version alone.
-@derive(std.Json, std.Eq, std.Show, Copy)
+@derive(std.Json, Eq, Copy)
 pub enum Stage { DownloadBundle, Install, AfterInstall, ApplicationStop, ApplicationStart, ValidateService }
 
-pub fn Stage.is_live(s: Stage) -> bool { s is .ApplicationStop | .ApplicationStart | .ValidateService }
+pub fn Stage.touches_live(s: Stage) -> bool {
+    match s {
+        .DownloadBundle | .Install | .AfterInstall => false
+        .ApplicationStop | .ApplicationStart | .ValidateService => true
+    }
+}
 
-@derive(std.Json, std.Eq)
-pub struct Active { id: u64, version: str }
+pub fn Stage.name(s: Stage) -> str { std.json.encode(s).trim_matches("\"") }
 
+/// Everything about one deployment that must outlive it being live. It names secrets and may hold
+/// their values, so the record stays out of the app's reach.
 @derive(std.Json)
-pub struct Operation {
-    target: Active
-    /// What to go back to. `.None` on the first deployment.
-    previous: Option<Active>
-    stage: Stage
-    /// A deploy owns its folder and may delete it; a rollback only borrows an old one.
-    creates: bool
-    /// The pin to set once this is live, in the same write.
-    pin: Option<str>
+pub struct Deployment {
+    pub id: u64
+    pub version: str
+    pub source: Deployment.Source
+    pub score_sha256: str
+    pub config_sha256: str
+    pub created: str
+    /// Linked folders inside the deployment, removed before the folder is.
+    pub links: Vec<str>
+    pub health: Option<Health>
+    pub health_timeout: u64
+    pub service: Service
 }
 
 @derive(std.Json)
-pub struct Rejected { version: str, digest: Option<str>, stage: Stage, reason: str }
+pub struct Deployment.Source { pub tag: str, pub commit: str, pub asset: str, pub digest: Option<str>, pub sha256: str }
+
+/// Points to a deployment on disk.
+@derive(std.Json, Eq)
+pub struct Deployment.Ref { pub id: u64, pub version: str }
+
+/// A switch from one deployment to another. It ends live on `target` or back on `previous`.
+@derive(std.Json)
+pub struct Operation {
+    pub kind: Operation.Kind
+    pub target: Deployment.Ref
+    /// `.None` on the first deployment.
+    pub previous: Option<Deployment.Ref>
+    pub stage: Stage
+    /// The pin to set once this is live, in the same write.
+    pub pin: Option<str>
+}
+
+/// A deploy owns its folder and can be rejected; a rollback only borrows an old deployment.
+@derive(std.Json)
+pub enum Operation.Kind { Deploy { digest: Option<str> }, Rollback }
+
+/// A version that failed. Uploading the asset again changes its digest and lifts the rejection.
+@derive(std.Json)
+pub struct Rejection { pub version: str, pub digest: Option<str>, pub stage: Stage, pub reason: str }
+
+const SCHEMA: u64 = 3
 
 @derive(std.Json)
 pub struct State {
-    schema: u64 = 2
-    next_id: u64 = 1
-    active: Option<Active> = .None
+    pub schema: u64 = SCHEMA
+    pub next_id: u64 = 1
+    pub live: Option<Deployment.Ref> = .None
     /// Every deployment on disk that has been live, oldest first.
-    history: Vec<Active> = Vec.new()
+    pub history: Vec<Deployment.Ref> = []
     /// Folders this agent created for apps to write to. It never writes to one again.
-    volumes: Vec<str> = Vec.new()
-    pinned: Option<str> = .None
-    in_progress: Option<Operation> = .None
-    rejected: Vec<Rejected> = Vec.new()
+    pub volumes: Vec<str> = []
+    pub pinned: Option<str> = .None
+    pub in_progress: Option<Operation> = .None
+    pub rejected: Vec<Rejection> = []
 }
 
-/// What a deployment runs, whichever service manager runs it.
-@derive(std.Json)
-pub struct Service {
-    name: str
-    manager: str
-    program: str
-    arguments: str
-    folder: str
-    logs: str
-    env: Map<str, str>
-    account: Option<str>
-    /// Still a `secret:` reference; it's only opened to hand it to Windows.
-    password: Option<str>
-    automatic: bool
-}
-
-/// The record of one deployment. It holds secrets, so it stays out of the app's reach.
-@derive(std.Json)
-pub struct Deployment {
-    id: u64
-    version: str
-    tag: str
-    commit: str
-    asset: str
-    digest: Option<str>
-    sha256: str
-    score_sha256: str
-    config_sha256: str
-    created: str
-    /// Linked folders inside the deployment, removed before the folder is.
-    links: Vec<str>
-    health: Option<Health>
-    service: Service
+pub fn State.load(path: str) -> State needs { std.sys.Fs } fails { Error } {
+    if !exists(path)? { return State {} }
+    let state = load<State>(path)?
+    if state.schema != SCHEMA { fail .Server("$path was written by another version of Tagalong") }
+    state
 }

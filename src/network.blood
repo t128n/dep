@@ -1,0 +1,80 @@
+namespace tagalong
+
+/// What Tagalong needs from the network. `Network.Curl` is the real one; tests bring their own.
+pub service Network default Network.Curl {
+    fn get(request: Request) -> Reply fails { Error };
+    fn download(request: Request, dest: str) fails { Error };
+    /// The HTTP status of a local health check, or `.None` when nothing answers.
+    fn probe(health: Health) -> Option<u64>;
+}
+
+pub struct Request { pub url: str, pub accept: str, pub token: Option<str> = .None, pub etag: Option<str> = .None }
+
+pub struct Reply {
+    pub status: u64
+    pub etag: Option<str>
+    pub body: str
+    /// Seconds the server asked to wait before the next request.
+    pub wait: Option<u64>
+}
+
+pub layer Network.Curl: Network needs { std.sys.Process, std.sys.Env, std.sys.Clock } {
+    fn get(request: Request) -> Reply fails { Error } {
+        let raw = curl_https(request, ["--include", "--suppress-connect-headers"], 60)?
+        Reply.parse(raw, std.i64.div_floor(std.sys.Clock.wall().ns, 1_000_000_000).to_u64())?
+    }
+    fn download(request: Request, dest: str) fails { Error } {
+        let _ = curl_https(request, ["--location", "--max-redirs", "5", "--fail", "--output", dest.clone()], 1800)?
+    }
+    fn probe(health: Health) -> Option<u64> {
+        let sink = if std.sys.host_is_windows() { "NUL" } else { "/dev/null" }
+        let url = "http://127.0.0.1:${health.port}${health.path}"
+        let args: Vec<str> = ["--noproxy", "*", "--proto", "=http", "--output", sink, "--write-out", "%{http_code}", url]
+        parse_number((try curl(args, "", 5)).ok()?)
+    }
+}
+
+fn curl(args: Vec<str>, input: str, timeout_seconds: u64) -> str needs { std.sys.Process, std.sys.Env } fails { Error } {
+    let all: Vec<str> = ["-q", "--silent", "--show-error", "--max-time", "$timeout_seconds"]
+    for arg in args { all.push(arg.clone()) }
+    let program = if std.sys.host_is_windows() { system_file("curl.exe") } else { "/usr/bin/curl" }
+    run_program(program, all, input, timeout_seconds + 30)?
+}
+
+/// Sends a request to a server on the internet. Its headers go through stdin, because they hold
+/// the token.
+fn curl_https(r: Request, options: Vec<str>, timeout_seconds: u64) -> str needs { std.sys.Process, std.sys.Env } fails { Error } {
+    if !r.url.starts_with("https://") || has_any(r.url, "") { fail .Server("refusing a URL that isn't https") }
+    let headers = "Accept: ${r.accept}\nX-GitHub-Api-Version: 2022-11-28\n"
+    if r.etag is .Some(etag) { headers.push("If-None-Match: $etag\n") }
+    if r.token is .Some(token) {
+        if has_any(token, "") { fail .Server("the token holds control characters") }
+        headers.push("Authorization: Bearer $token\n")
+    }
+    let args: Vec<str> = [
+        "--proto", "=https", "--proto-redir", "=https", "--connect-timeout", "20", "--globoff", "--user-agent", "tagalong"
+        "--header", "@-", "--url", r.url.clone()
+    ]
+    for option in options { args.push(option.clone()) }
+    curl(args, headers, timeout_seconds)?
+}
+
+fn parse_number(text: str) -> Option<u64> { (try std.num.parse_u64(text.trim())).ok() }
+
+/// Splits `curl --include` output into its headers and body. `now` is in Unix seconds.
+pub fn Reply.parse(raw: str, now: u64) -> Reply fails { Error } {
+    let cut = raw.split_once("\r\n\r\n") catch { NotFound {} => fail .Server("curl returned no HTTP headers") }
+    let lines = cut.before.split("\r\n")
+    let headers: Map<str, str> = Map.new()
+    for line in lines {
+        let header = line.split_once(":") catch { NotFound {} => continue }
+        headers.insert(std.text.lower(header.before), header.after.trim())
+    }
+    let status = parse_number((lines[0].split(" ").get_cloned(1)) ?? "") ?? fail .Server("curl returned no HTTP status")
+    let wait = parse_number(headers.get_cloned("retry-after") ?? "")
+    if wait is .None && headers.get_cloned("x-ratelimit-remaining") == .Some("0") {
+        let reset = parse_number(headers.get_cloned("x-ratelimit-reset") ?? "") ?? 0
+        if reset > now { wait = .Some(reset - now) }
+    }
+    Reply { status, etag: headers.get_cloned("etag"), body: cut.after, wait }
+}

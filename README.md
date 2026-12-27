@@ -36,7 +36,7 @@ The next poll deploys the newest stable release. Later edits take effect on the 
 | Setting | Default | Meaning |
 |---|---|---|
 | `tag` | `"v{version}"` | How tags are named |
-| `score` | `"bundled"` | Path of a recipe on the server, for releases without a `score.yaml` |
+| `score` | the zip's `score.yaml` | Path of a recipe on the server, used instead |
 | `strip` | `0` | Leading folders to drop from paths in the zip |
 | `keep` | `3` | Deployments to keep for rollback |
 | `health_timeout`, `release_timeout` | `60`, `600` | Seconds to become healthy, and for the release command |
@@ -103,4 +103,17 @@ Run `tagalong help` for all commands. `status` shows what's live and where. `rol
 
 ## Develop
 
-`blood check && blood test` covers the agent, and `node --test pack/pack.test.mjs` the packaging. `tests/harness.blood` explains the script language of the deployment tests. `src/deploy.blood` holds the stages, crash recovery and rollback; the PowerShell in `src/windows.blood` is the only code that touches Windows.
+`blood check && blood test` covers the agent, and `node --test pack/pack.test.mjs` the packaging. `blood lint src tests` must stay quiet.
+
+A `Session` is an app and its state, held under the app's lock. It runs one `Operation` at a time, a deploy or a rollback, which ends live on its target or back where it began.
+
+| File in `src/` | Holds |
+|---|---|
+| `session.blood` | What a poll, deploy, rollback and pin decide |
+| `build.blood`, `volumes.blood` | Everything before the live app stops |
+| `switch.blood` | Stop, start, check, undo and pruning |
+| `config.blood`, `recipe.blood` | The server's settings and `score.yaml` |
+| `github.blood`, `releases.blood` | The release list, and which release to run |
+| `windows.blood`, `network.blood` | The two services that reach outside, and `powershell.blood` behind the first |
+
+`tests/harness.blood` replaces both services and explains the script language of the deployment tests.

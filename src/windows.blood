@@ -1,269 +1,75 @@
 namespace tagalong
 
-/// One thing to ask of Windows. The script below says what each `op` does and uses.
+/// What Tagalong needs from Windows. `Windows.PowerShell` is the real one; tests bring their own.
+pub service Windows default Windows.PowerShell {
+    /// Makes `path` a folder that administrators, the system and the group `readers` can open.
+    fn secure(path: str, readers: Option<str>) fails { Error };
+    /// Lets `group` write to a folder that `secure` has just made.
+    fn grant(path: str, group: str) fails { Error };
+    /// Makes `path` a link to the folder `target`.
+    fn link(path: str, target: str) fails { Error };
+    /// Removes a link and never what it points to. A real folder is left alone.
+    fn unlink(path: str) fails { Error };
+    fn encrypt(text: str) -> str fails { Error };
+    fn decrypt(text: str) -> str fails { Error };
+    fn control(app: App, action: Service.Action, service: Service) fails { Error };
+    fn status(app: App, service: Service) -> Service.Status fails { Error };
+}
+
+/// What a deployment runs, whichever service manager runs it.
 @derive(std.Json)
-pub struct Task {
-    op: str
-    path: str = ""
-    target: str = ""
-    text: str = ""
-    /// The local group a folder or service belongs to. It's created when needed.
-    group: str = ""
-    service: Option<Service> = .None
+pub struct Service {
+    pub name: str
+    pub manager: Service.Manager
+    pub program: str
+    pub arguments: str
+    pub folder: str
+    pub logs: str
+    pub env: Map<str, str>
+    pub account: Option<str>
+    /// Recorded as a `secret:` reference; it's only opened to hand it to Windows.
+    pub password: Option<str>
+    /// Starts at boot and after a crash. The release command doesn't.
+    pub automatic: bool
 }
 
-/// The parts of Windows the agent drives. `PowerShell` is the real one; tests bring their own.
-pub service Windows { fn run(task: Task) -> str fails { Fault }; }
+@derive(std.Json, Eq, Copy)
+@std.Json(rename_all: "lowercase")
+pub enum Service.Manager { Winsw, Nssm, Native }
 
-pub fn act(task: Task) needs { Windows } fails { Fault } { let _ = Windows.run(task)? }
-
-/// The input arrives as JSON on stdin, so no value is ever parsed as PowerShell. It's in base64,
-/// which survives the console's code page.
-const SCRIPT: str = r##"
-$ErrorActionPreference = 'Stop'
-$ProgressPreference = 'SilentlyContinue'
-$in = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String([Console]::In.ReadToEnd())) | ConvertFrom-Json
-$s = $in.service
-$key = "HKLM:\SYSTEM\CurrentControlSet\Services\$($s.name)"
-$admins = [Security.Principal.SecurityIdentifier]'S-1-5-32-544'
-$system = [Security.Principal.SecurityIdentifier]'S-1-5-18'
-
-function Sid($name) { ([Security.Principal.NTAccount]($name -replace '^\.\\', "$env:COMPUTERNAME\")).Translate([Security.Principal.SecurityIdentifier]) }
-function Find-Service { Get-CimInstance Win32_Service -Filter "Name='$($s.name)'" }
-# Only services that run something from the app's folder are Tagalong's to touch.
-function Find-Own { Find-Service | Where-Object { $_.PathName.Trim('"').StartsWith("$(Split-Path $in.path)\", 'OrdinalIgnoreCase') } }
-function Test-Link($path) { [bool]((Get-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue).Attributes -band [IO.FileAttributes]::ReparsePoint) }
-function Invoke-Tool($tool) {
-  $out = & "$env:SystemRoot\System32\$tool" @args 2>&1
-  if ($LASTEXITCODE -ne 0) { throw "$tool $($args -join ' '): $out" }
-}
-function Add-Rule($acl, $who, $rights) {
-  $acl.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule($who, $rights, 'ContainerInherit,ObjectInherit', 'None', 'Allow')))
-}
-function Get-Group {
-  if (-not (Get-LocalGroup $in.group -ErrorAction SilentlyContinue)) { New-LocalGroup $in.group -Description 'Accounts of an app deployed by Tagalong' | Out-Null }
-  (Get-LocalGroup $in.group).SID
-}
-# The older interface, because Get-LocalGroupMember fails on a group with a deleted account in it.
-function Open-Group($name) { [ADSI]"WinNT://$env:COMPUTERNAME/$name,group" }
-function Get-Members($name) {
-  foreach ($m in @((Open-Group $name).Invoke('Members'))) {
-    New-Object Security.Principal.SecurityIdentifier([byte[]]$m.GetType().InvokeMember('objectSid', 'GetProperty', $null, $m, $null), 0)
-  }
+@derive(std.Json, Eq, Copy)
+@std.Json(rename_all: "lowercase")
+pub enum Service.Action {
+    /// Refuses what `Apply` couldn't do, without changing anything.
+    Check
+    /// Points a stopped service at its program, and creates it when it's missing.
+    Apply
+    Start
+    /// Waits until the service has stopped. A missing one is fine.
+    Stop
+    Remove
 }
 
-# Each adapter points a stopped service at a program and returns the command Windows runs.
-$adapters = @{
-  winsw = {
-    $x = { [Security.SecurityElement]::Escape($args[0]) }
-    $vars = $s.env.PSObject.Properties | ForEach-Object { "<env name=`"$(& $x $_.Name)`" value=`"$(& $x $_.Value)`"/>" }
-    [IO.File]::WriteAllText("$($in.path)\$($s.name).xml", "<service><id>$($s.name)</id><name>$($s.name)</name><description>Managed by Tagalong</description>
-      <executable>$(& $x $s.program)</executable><arguments>$(& $x $s.arguments)</arguments><workingdirectory>$(& $x $s.folder)</workingdirectory>
-      <logpath>$(& $x $s.logs)</logpath><log mode=`"roll-by-size`"><sizeThreshold>10240</sizeThreshold><keepFiles>8</keepFiles></log>
-      <stoptimeout>30 sec</stoptimeout>$vars</service>")
-    Install-Wrapper
-  }
-  nssm = {
-    New-Item "$key\Parameters\AppExit" -Force -Value 'Exit' | Out-Null
-    $p = @{ Application = $s.program; AppParameters = $s.arguments; AppDirectory = $s.folder
-      AppStdout = "$($s.logs)\$($s.name).out.log"; AppStderr = "$($s.logs)\$($s.name).err.log" }
-    foreach ($n in $p.Keys) { New-ItemProperty "$key\Parameters" $n -Value $p[$n] -PropertyType ExpandString -Force | Out-Null }
-    foreach ($n in 'AppRotateFiles', 'AppRotateOnline') { New-ItemProperty "$key\Parameters" $n -Value 1 -PropertyType DWord -Force | Out-Null }
-    New-ItemProperty "$key\Parameters" AppRotateBytes -Value 10485760 -PropertyType DWord -Force | Out-Null
-    Set-Variables "$key\Parameters" AppEnvironmentExtra
-    Install-Wrapper
-  }
-  native = {
-    Set-Variables $key Environment
-    "`"$($s.program)`" $($s.arguments)".Trim()
-  }
-}
-function Install-Wrapper {
-  Copy-Item -LiteralPath "$($in.target)\$($s.manager).exe" "$($in.path)\$($s.name).exe" -Force
-  "`"$($in.path)\$($s.name).exe`""
-}
-function Set-Variables($where, $name) {
-  $lines = [string[]]@($s.env.PSObject.Properties | ForEach-Object { "$($_.Name)=$($_.Value)" })
-  New-ItemProperty $where $name -Value $lines -PropertyType MultiString -Force | Out-Null
-}
-function Set-Command($command, $create) {
-  $a = @{ PathName = $command; StartMode = $(if ($s.automatic) { 'Automatic' } else { 'Manual' }); StartName = $account }
-  if ($s.password) { $a.StartPassword = $s.password } elseif ($account -like 'NT *') { $a.StartPassword = '' }
-  # Without a password, Windows keeps the one it has, as long as the account isn't named again.
-  elseif (-not $create -and (Sid (Find-Own).StartName) -eq (Sid $account)) { $a.Remove('StartName') }
-  $r = if ($create) {
-    Invoke-CimMethod -ClassName Win32_Service -MethodName Create -Arguments ($a + @{ Name = $s.name; DisplayName = $s.name; ServiceType = [byte]16; ErrorControl = [byte]1; DesktopInteract = $false })
-  } else { Invoke-CimMethod -InputObject (Find-Own) -MethodName Change -Arguments $a }
-  if ($r.ReturnValue -ne 0) { throw "Windows refused service $($s.name) for $account with code $($r.ReturnValue)" }
-}
-# Installing a service in the Services window grants this right; the API doesn't.
-function Grant-LogonRight($sid) {
-  # In Tagalong's own folder: others can write to the shared temporary one.
-  $f = "$($in.target)\rights.inf"
-  Invoke-Tool secedit.exe /export /areas USER_RIGHTS /cfg $f
-  $line = (Get-Content $f | Where-Object { $_ -like 'SeServiceLogonRight*' }) -replace '^[^=]*=\s*', ''
-  $holders = @("$line".Split(',') | Where-Object { $_ })
-  if ($holders -notcontains "*$sid") {
-    Set-Content $f "[Unicode]`r`nUnicode=yes`r`n[Version]`r`nsignature=`"`$CHICAGO`$`"`r`nRevision=1`r`n[Privilege Rights]`r`nSeServiceLogonRight = $(($holders + "*$sid") -join ',')" -Encoding Unicode
-    Invoke-Tool secedit.exe /configure /db "$f.sdb" /cfg $f /overwrite /areas USER_RIGHTS /quiet
-  }
-  Remove-Item "$f*"
+@derive(std.Json, Eq, Copy)
+@std.Json(rename_all: "lowercase")
+pub enum Service.Status {
+    Missing
+    Pending
+    Running
+    /// Stopped by itself or by request, without an error.
+    Done
+    Failed
 }
 
-function Get-Account { if ($s.account) { $s.account } else { "NT SERVICE\$($s.name)" } }
-# Refuses what Install-Service couldn't do, without changing anything.
-function Test-Service {
-  if ((Find-Service) -and -not (Find-Own)) { throw "service $($s.name) already exists and isn't Tagalong's" }
-  $wrapper = "$($in.target)\$($s.manager).exe"
-  if ($s.manager -ne 'native' -and -not (Test-Path -LiteralPath $wrapper)) { throw "$wrapper is missing" }
-  if ($s.account) {
-    $sid = Sid $s.account
-    if ($sid -eq $system -or (Get-Members (Get-LocalGroup -SID $admins).Name) -contains $sid) { throw "$($s.account) is an administrator; run the app as a less powerful account" }
-  }
+/// Does something to an app's service. A password that can't be opened isn't sent: Windows still
+/// knows the one it has, and the way back to an old version must not hang on it.
+pub fn App.control(a: App, action: Service.Action, s: Service) needs { std.sys.Fs, Windows } fails { Error } {
+    let password = (try a.reveal_option(s.password)).ok() ?? .None
+    Windows.control(a, action, Service { password, ..s.clone() })?
 }
 
-# Points service $s at its program. $in.path is the app's folder for wrappers, $in.target holds them.
-function Install-Service {
-  Test-Service
-  $account = Get-Account
-  if ($s.account) { Grant-LogonRight (Sid $account) }
-  if (-not (Find-Own)) { Set-Command "`"$($in.path)\$($s.name).exe`"" $true }
-  $sid = Sid $account
-
-  # Everyone can read a service's registry key by default, and it may be about to hold secrets.
-  $group = Get-Group
-  $acl = New-Object Security.AccessControl.RegistrySecurity
-  $acl.SetAccessRuleProtection($true, $false)
-  foreach ($r in @($system, 'FullControl'), @($admins, 'FullControl'), @($group, 'ReadKey')) {
-    $acl.AddAccessRule((New-Object Security.AccessControl.RegistryAccessRule($r[0], $r[1], 'ContainerInherit', 'None', 'Allow')))
-  }
-  Set-Acl -LiteralPath $key -AclObject $acl
-  Remove-Item "$key\Parameters" -Recurse -ErrorAction SilentlyContinue
-  Remove-ItemProperty $key Environment -ErrorAction SilentlyContinue
-
-  New-Item -ItemType Directory -Force $in.path | Out-Null
-  Remove-Item -LiteralPath "$($in.path)\$($s.name).xml" -ErrorAction SilentlyContinue
-  Set-Command (& $adapters[$s.manager]) $false
-  if ($account.EndsWith('$')) { Invoke-Tool sc.exe managedaccount $s.name true }
-  if ($s.automatic) {
-    Invoke-Tool sc.exe failure $s.name reset= 3600 actions= restart/10000/restart/30000/restart/60000
-    Invoke-Tool sc.exe failureflag $s.name 1
-  }
-
-  $members = @(Get-Members $in.group)
-  if ($members -notcontains $sid) { Add-LocalGroupMember $in.group -Member $sid.Value }
-  # Only the app's own service settles who belongs; its release command comes and goes.
-  if ($s.automatic) { $members | Where-Object { $_ -and $_ -ne $sid } | ForEach-Object { (Open-Group $in.group).Remove("WinNT://$_") } }
-}
-
-try {
-  switch ($in.op) {
-    # Makes path a link to the folder target.
-    'link' { New-Item -ItemType Junction -Path $in.path -Value $in.target | Out-Null }
-    # Removes a link and never what it points to. A real folder is left alone.
-    'unlink' { if (Test-Link $in.path) { [IO.Directory]::Delete($in.path, $false) } }
-    # Makes path a folder for administrators, the system and readers in group, unless someone else owns it.
-    'secure' {
-      $acl = New-Object Security.AccessControl.DirectorySecurity
-      $acl.SetOwner($admins)
-      $acl.SetAccessRuleProtection($true, $false)
-      Add-Rule $acl $system 'FullControl'
-      Add-Rule $acl $admins 'FullControl'
-      if ($in.group) { Add-Rule $acl (Get-Group) 'ReadAndExecute' }
-      if (Test-Path -LiteralPath $in.path) {
-        if (Test-Link $in.path) { throw "$($in.path) is a link" }
-        $owner = [IO.Directory]::GetAccessControl($in.path).GetOwner([Security.Principal.SecurityIdentifier])
-        if ($owner -notin $admins, $system, [Security.Principal.WindowsIdentity]::GetCurrent().User) { throw "$($in.path) already exists and belongs to $owner; remove it first" }
-        [IO.Directory]::SetAccessControl($in.path, $acl)
-      } else {
-        # The rules apply from the first moment, so nobody can slip a file in.
-        [void][IO.Directory]::CreateDirectory($in.path, $acl)
-      }
-    }
-    # Lets group write to a folder the agent has just made. Never use it on one an app could already
-    # write to: the app could have swapped it for a link.
-    'grant' {
-      $acl = [IO.Directory]::GetAccessControl($in.path)
-      Add-Rule $acl (Get-Group) 'Modify'
-      [IO.Directory]::SetAccessControl($in.path, $acl)
-    }
-    'encrypt' {
-      Add-Type -AssemblyName System.Security
-      [Convert]::ToBase64String([Security.Cryptography.ProtectedData]::Protect([Text.Encoding]::UTF8.GetBytes($in.text), $null, 'LocalMachine'))
-    }
-    'decrypt' {
-      Add-Type -AssemblyName System.Security
-      [Convert]::ToBase64String([Security.Cryptography.ProtectedData]::Unprotect([Convert]::FromBase64String($in.text), $null, 'LocalMachine'))
-    }
-    'check' { Test-Service }
-    'apply' { Install-Service }
-    'start' { if (-not (Find-Own)) { throw 'not installed' }; (Get-Service $s.name).Start() }
-    # Waits until the service has stopped. One that's missing, or isn't Tagalong's, is fine.
-    'stop' {
-      $c = if (Find-Own) { Get-Service $s.name }
-      if ($c -and $c.Status -ne 'Stopped') {
-        try { $c.Stop() } catch { $c.Refresh(); if ($c.Status -notin 'Stopped', 'StopPending') { throw } }
-        $c.WaitForStatus('Stopped', [TimeSpan]::FromSeconds(90))
-      }
-    }
-    'remove' {
-      if (Find-Own) {
-        # Its own account disappears with the service. A chosen one may still be in use.
-        if (-not $s.account) {
-          $sid = Sid (Get-Account)
-          if (@(Get-Members $in.group) -contains $sid) { (Open-Group $in.group).Remove("WinNT://$sid") }
-        }
-        Invoke-Tool sc.exe delete $s.name
-      }
-    }
-    # Prints missing, pending, running, done (stopped by itself or by request) or failed.
-    'state' {
-      $c = Find-Own
-      if (-not $c) { 'missing' } elseif ($c.State -eq 'Running') { 'running' } elseif ($c.State -ne 'Stopped') { 'pending' }
-      elseif ($c.ExitCode -eq 0) { 'done' } else { 'failed' }
-    }
-  }
-} catch {
-  [Console]::Error.WriteLine($_.Exception.Message)
-  exit 1
-}
-"##
-
-pub layer PowerShell: Windows needs { std.sys.Process, std.sys.Env } {
-    fn run(task: Task) -> str fails { Fault } {
-        // `-EncodedCommand` takes UTF-16LE in base64, and the script is ASCII. Windows allows
-        // 32,767 characters, so comments and indentation stay behind.
-        let wide = std.bytes.Bytes.new()
-        for line in SCRIPT.split("\n") {
-            let line = line.trim()
-            if line.starts_with("#") { continue }
-            for i in 0..line.len() { wide.push_u16_le(line.byte(i).to_u16()) }
-            wide.push_u16_le(10)
-        }
-        let args: Vec<str> = ["-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand", std.enc.base64_str(wide, .Standard)]
-        let what = if task.service is .Some(s) { s.name } else { task.path }
-        let out = exec(system("WindowsPowerShell/v1.0/powershell.exe"), args, std.enc.base64_str(std.json.encode(task), .Standard), 180) catch { Fault { message, .. } => fail trouble("${task.op} $what: $message") }
-        out.trim()
-    }
-}
-
-pub fn encrypt(text: str) -> str needs { Windows } fails { Fault } { Windows.run(Task { op: "encrypt", text: text.clone() })? }
-
-pub fn decrypt(text: str) -> str needs { Windows } fails { Fault } {
-    let plain = std.enc.base64_decode_vec(Windows.run(Task { op: "decrypt", text: text.clone() })?, .Standard) catch { _ => fail trouble("can't read a decrypted secret") }
-    std.text.from_utf8(plain) catch { _ => fail trouble("a secret isn't UTF-8 text") }
-}
-
-/// Quotes one argument the way Windows programs split their command line.
-pub fn quote_arg(arg: str) -> str {
-    if !arg.is_empty() && !has_any(arg, " \t\"") { return arg.clone() }
-    let out = "\""
-    let parts = arg.split("\"")
-    for i in 0..parts.len() {
-        if i > 0 { out.push("\\\"") }
-        out.push(parts[i])
-        // Backslashes count double in front of a quote, and nowhere else.
-        for j in 0..parts[i].len() { if parts[i].byte(parts[i].len() - 1 - j) == '\\' { out.push("\\") } else { break } }
-    }
-    "$out\""
+/// Checks a service that's about to be switched to, including its password.
+pub fn App.check_service(a: App, s: Service) needs { std.sys.Fs, Windows } fails { Error } {
+    let _ = a.reveal_option(s.password)?
+    a.control(.Check, s)?
 }
