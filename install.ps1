@@ -22,7 +22,8 @@ Copy-Item -LiteralPath $Exe -Destination "$bin\dep.exe" -Force
 $winsw = "$bin\winsw.exe"
 if (-not (Test-Path $winsw) -or (Get-FileHash $winsw).Hash -ne $winswSha) {
   $part = "$bin\winsw.partial"
-  & "$env:SystemRoot\System32\curl.exe" -q --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --output $part $winswUrl
+  $proxyArgs = if ($env:HTTPS_PROXY) { '--ssl-revoke-best-effort' }
+  & "$env:SystemRoot\System32\curl.exe" -q @proxyArgs --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --output $part $winswUrl
   if ($LASTEXITCODE -ne 0) { throw 'downloading WinSW failed' }
   if ((Get-FileHash $part).Hash -ne $winswSha) { Remove-Item $part; throw 'WinSW has the wrong SHA-256' }
   Move-Item $part $winsw -Force
@@ -30,6 +31,11 @@ if (-not (Test-Path $winsw) -or (Get-FileHash $winsw).Hash -ne $winswSha) {
 
 $path = [Environment]::GetEnvironmentVariable('Path', 'Machine')
 if (($path -split ';') -notcontains $bin) { [Environment]::SetEnvironmentVariable('Path', "$path;$bin", 'Machine') }
+
+if ($env:HTTPS_PROXY -and -not [Environment]::GetEnvironmentVariable('HTTPS_PROXY', 'Machine')) {
+  Write-Warning "HTTPS_PROXY is only set for your account, so background polling can't use it. Set it for the whole server and run this again:
+  [Environment]::SetEnvironmentVariable('HTTPS_PROXY', `$env:HTTPS_PROXY, 'Machine')"
+}
 
 if (-not $NoTask) {
   $action = New-ScheduledTaskAction -Execute "$bin\dep.exe" -Argument "run $PollSeconds"

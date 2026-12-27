@@ -38,6 +38,10 @@ fn curl(args: Vec<str>, input: str, timeout_seconds: u64) -> str needs { std.sys
     run_program(program, all, input, timeout_seconds + 30)?
 }
 
+fn has_proxy() -> bool needs { std.sys.Env } {
+    ["HTTPS_PROXY", "ALL_PROXY"].any { name => !(std.sys.Env.var(name) ?? "").is_empty() }
+}
+
 fn curl_https(r: Request, options: Vec<str>, timeout_seconds: u64) -> str needs { std.sys.Process, std.sys.Env } fails { Error } {
     if !r.url.starts_with("https://") || has_any(r.url, "") { fail .Server("refusing a URL that isn't https") }
     let headers = "Accept: ${r.accept}\nX-GitHub-Api-Version: 2022-11-28\n"
@@ -51,6 +55,8 @@ fn curl_https(r: Request, options: Vec<str>, timeout_seconds: u64) -> str needs 
         "--header", "@-", "--url", r.url.clone()
     ]
     for option in options { args.push(option.clone()) }
+    // https://curl.se/docs/manpage.html#--ssl-revoke-best-effort
+    if std.sys.host_is_windows() && has_proxy() { args.push("--ssl-revoke-best-effort") }
     curl(args, headers, timeout_seconds)?
 }
 

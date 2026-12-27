@@ -42,6 +42,7 @@ Export-PfxCertificate $cert -FilePath "$sim\cert.pfx" -Password (ConvertTo-Secur
 Export-Certificate $cert -FilePath "$sim\cert.cer" | Import-Certificate -CertStoreLocation Cert:\LocalMachine\Root | Out-Null
 Add-Content "$env:SystemRoot\System32\drivers\etc\hosts" "`n127.0.0.1 assets.test"
 $github = Start-Process node -ArgumentList "$repo\e2e\github.mjs", "$sim\cert.pfx", 'e2e', $sim -PassThru -NoNewWindow
+$proxy = Start-Process node -ArgumentList "$repo\e2e\proxy.mjs", "$sim\proxy.txt" -PassThru -NoNewWindow
 
 try {
   & "$repo\install.ps1" -Exe "$repo\dep.exe" -NoTask
@@ -61,11 +62,14 @@ try {
   Check 'the rest of the app is read-only' (Get-Page stray) 'true'
   Check 'nothing new' (Invoke-Dep poll demo) 0
   Check 'polling used the ETag' (Test-Path "$sim\not-modified.txt") 'True'
+  $env:HTTPS_PROXY = 'http://127.0.0.1:3199'
   foreach ($mode in 'sick', 'crash', 'bad-migration') {
     Publish "0.2.$((++$n))" $mode
     Check "$mode is reported" (Invoke-Dep poll demo) 1
     Check "after $mode the old version is back" (Get-Page version) 0.1.0
   }
+  $env:HTTPS_PROXY = $null
+  Check 'requests and downloads used the proxy' ((Get-Content "$sim\proxy.txt" | Sort-Object -Unique) -join ',') 'assets.test:8443,localhost:8443'
 
   $open = { param($path) (Get-Acl $path).Access | Where-Object { $_.IdentityReference -notmatch 'Administrators$|SYSTEM$|dep-demo$' } }
   Check 'nobody else can open the app folder' @(& $open $demo).Count 0
@@ -159,5 +163,5 @@ containers:
   Write-Host 'all end-to-end checks passed'
 } finally {
   Stop-ScheduledTask -TaskName dep -ErrorAction SilentlyContinue
-  Stop-Process $github -ErrorAction SilentlyContinue
+  Stop-Process $github, $proxy -ErrorAction SilentlyContinue
 }

@@ -10,6 +10,21 @@ It's written in [Blood](https://blood-lang.org), which is early pre-alpha. Netwo
 
 In an administrator PowerShell, unpack a release of this repository or the artifact of a CI run, and run `.\install.ps1`. It locks down `C:\ProgramData\dep`, downloads a pinned WinSW and starts polling at boot. Run it again to upgrade.
 
+### Behind a proxy
+
+dep reaches GitHub through `HTTPS_PROXY`. Polling runs as SYSTEM, so set the variable for the whole server before you install:
+
+```powershell
+[Environment]::SetEnvironmentVariable('HTTPS_PROXY', 'http://proxy.acme.com:8080', 'Machine')
+$env:HTTPS_PROXY = 'http://proxy.acme.com:8080'   # for this window
+```
+
+- The proxy must allow `api.github.com`, `github.com` and `release-assets.githubusercontent.com`. For a tenant, allow `api.<tenant>.ghe.com` and the host its release downloads redirect to.
+- Set `NO_PROXY` the same way for hosts to reach directly, such as an internal GitHub Enterprise Server.
+- If the proxy inspects HTTPS, its root certificate must be in Windows' machine store.
+- Every user and app on the server can read the variable, including a password in it. Use a proxy that needs none, or an account that's only good for this.
+- After changing it, run `install.ps1` again to restart polling.
+
 ## Add an app
 
 Save a read-only token (Contents: read), then create `C:\ProgramData\dep\apps\billing.toml`:
@@ -118,7 +133,7 @@ metadata:
 - `download` prints the zip's SHA-256. Compare it on the server with `Get-FileHash`.
 - `dep tools list` shows who uses what, and `dep tools remove node@22.11.0` refuses while a deployment needs it.
 
-The server itself still has to reach GitHub, or your `ghe.com` tenant or GitHub Enterprise Server, to find releases.
+The server itself still has to reach GitHub, directly or [through a proxy](#behind-a-proxy), to find releases.
 
 ## Move an existing app
 
