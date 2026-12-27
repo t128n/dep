@@ -1,16 +1,13 @@
-namespace tagalong
+namespace dep
 
-/// A release as GitHub describes it. Fields it sends beyond these are ignored.
 @derive(std.Json)
 pub struct Release { pub tag_name: str, pub draft: bool = false, pub prerelease: bool = false, pub assets: Vec<Release.Asset> = [] }
 
 @derive(std.Json)
 pub struct Release.Asset { pub name: str, pub url: str, pub state: str, pub digest: Option<str> = .None }
 
-/// A release this server could run.
 pub struct Candidate { pub version: semver.Version, pub tag: str, pub asset: Release.Asset }
 
-/// The version inside `tag`, when the tag fits the config's pattern and holds strict semver.
 fn Config.version_of(c: Config, tag: str) -> Option<semver.Version> {
     let around = c.tag.split("{version}")
     let rest = std.text.strip_prefix(tag, around[0]) catch { NotFound {} => return .None }
@@ -18,8 +15,6 @@ fn Config.version_of(c: Config, tag: str) -> Option<semver.Version> {
     (try semver.Version.parse(text)).ok()
 }
 
-/// The release as this server would run it: `.None` while it's a draft or its asset is missing or
-/// still uploading.
 fn Release.candidate(r: Release, config: Config) -> Option<Candidate> {
     if r.draft { return .None }
     let version = config.version_of(r.tag_name)?
@@ -44,13 +39,10 @@ fn is_stable(releases: Vec<Release>, c: Candidate) -> bool {
     c.version.pre.is_empty() && !(releases.any { r => r.tag_name == c.tag && r.prerelease })
 }
 
-/// The release someone asked for. Without a `version` that's the newest stable one.
 pub fn requested(releases: Vec<Release>, config: Config, version: Option<str>) -> Option<Candidate> {
     newest(candidates(releases, config).filter { c => if version is .Some(v) { c.version.to_str() == v } else { is_stable(releases, c) } })
 }
 
-/// The release a poll should deploy: the newest stable one that hasn't failed. A pinned app never
-/// moves by itself, and an app never moves backwards.
 pub fn planned(releases: Vec<Release>, config: Config, state: State) -> Option<Candidate> {
     let c = newest(candidates(releases, config).filter { c => is_stable(releases, c) && !state.has_rejected(c) })?
     let .Some(live) = state.live else { return .Some(c) }

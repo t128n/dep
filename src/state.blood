@@ -1,7 +1,6 @@
-namespace tagalong
+namespace dep
 
-/// The deploy stages, named after AWS CodeDeploy's lifecycle events. Everything before
-/// `ApplicationStop` leaves the running version alone.
+/// https://docs.aws.amazon.com/codedeploy/latest/userguide/reference-appspec-file-structure-hooks.html
 @derive(std.Json, Eq, Copy)
 pub enum Stage { DownloadBundle, Install, AfterInstall, ApplicationStop, ApplicationStart, ValidateService }
 
@@ -14,8 +13,6 @@ pub fn Stage.touches_live(s: Stage) -> bool {
 
 pub fn Stage.name(s: Stage) -> str { std.json.encode(s).trim_matches("\"") }
 
-/// Everything about one deployment that must outlive it being live. It names secrets and may hold
-/// their values, so the record stays out of the app's reach.
 @derive(std.Json)
 pub struct Deployment {
     pub id: u64
@@ -24,7 +21,6 @@ pub struct Deployment {
     pub score_sha256: str
     pub config_sha256: str
     pub created: str
-    /// Linked folders inside the deployment, removed before the folder is.
     pub links: Vec<str>
     pub health: Option<Health>
     pub health_timeout: u64
@@ -34,27 +30,21 @@ pub struct Deployment {
 @derive(std.Json)
 pub struct Deployment.Source { pub tag: str, pub commit: str, pub asset: str, pub digest: Option<str>, pub sha256: str }
 
-/// Points to a deployment on disk.
 @derive(std.Json, Eq)
 pub struct Deployment.Ref { pub id: u64, pub version: str }
 
-/// A switch from one deployment to another. It ends live on `target` or back on `previous`.
 @derive(std.Json)
 pub struct Operation {
     pub kind: Operation.Kind
     pub target: Deployment.Ref
-    /// `.None` on the first deployment.
     pub previous: Option<Deployment.Ref>
     pub stage: Stage
-    /// The pin to set once this is live, in the same write.
     pub pin: Option<str>
 }
 
-/// A deploy owns its folder and can be rejected; a rollback only borrows an old deployment.
 @derive(std.Json)
 pub enum Operation.Kind { Deploy { digest: Option<str> }, Rollback }
 
-/// A version that failed. Uploading the asset again changes its digest and lifts the rejection.
 @derive(std.Json)
 pub struct Rejection { pub version: str, pub digest: Option<str>, pub stage: Stage, pub reason: str }
 
@@ -65,9 +55,7 @@ pub struct State {
     pub schema: u64 = SCHEMA
     pub next_id: u64 = 1
     pub live: Option<Deployment.Ref> = .None
-    /// Every deployment on disk that has been live, oldest first.
     pub history: Vec<Deployment.Ref> = []
-    /// Folders this agent created for apps to write to. It never writes to one again.
     pub volumes: Vec<str> = []
     pub pinned: Option<str> = .None
     pub in_progress: Option<Operation> = .None
@@ -77,6 +65,6 @@ pub struct State {
 pub fn State.load(path: str) -> State needs { std.sys.Fs } fails { Error } {
     if !exists(path)? { return State {} }
     let state = load<State>(path)?
-    if state.schema != SCHEMA { fail .Server("$path was written by another version of Tagalong") }
+    if state.schema != SCHEMA { fail .Server("$path was written by another version of dep") }
     state
 }

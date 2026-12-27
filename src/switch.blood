@@ -1,6 +1,5 @@
-namespace tagalong
+namespace dep
 
-/// Records the stage before its work starts, so a crash is always found at or before the damage.
 pub fn Session.enter(mut s: Session, stage: Stage) -> Operation needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { Error } {
     let op = s.state.in_progress.clone() ?? fail .Server("no operation in progress")
     op.stage = stage
@@ -10,7 +9,6 @@ pub fn Session.enter(mut s: Session, stage: Stage) -> Operation needs { std.sys.
     op
 }
 
-/// The part with downtime: stop the old version, start the new one and check it.
 pub fn Session.switch(mut s: Session) needs { Machine } fails { Error } {
     let op = s.enter(.ApplicationStop)?
     let target = s.app.record(op.target.id)?
@@ -23,7 +21,6 @@ pub fn Session.switch(mut s: Session) needs { Machine } fails { Error } {
     if op.previous is .Some(previous) { s.app.retire(previous.id, op.target.id)? }
 }
 
-/// Ends an operation: live on its target, or back where it began.
 pub fn Session.conclude(mut s: Session, result: Result<(), Error>) -> Outcome needs { Machine } fails { Error } {
     let op = s.state.in_progress.clone() ?? fail .Server("no operation in progress")
     let version = op.target.version.clone()
@@ -36,7 +33,6 @@ pub fn Session.conclude(mut s: Session, result: Result<(), Error>) -> Outcome ne
         s.app.say("[${op.target.id}] $version is live")
         return .Live { version }
     }
-    // The cause is logged and the rejection saved first, because undoing can fail for the same reason.
     s.app.say("[${op.target.id}] $version stopped: ${e.message()}")
     let .Release(reason) = e else {
         s.undo()?
@@ -50,25 +46,19 @@ pub fn Session.conclude(mut s: Session, result: Result<(), Error>) -> Outcome ne
     .Failed { reason: reason.clone() }
 }
 
-/// Undoes the operation in progress: brings the previous version back if it was touched, and
-/// deletes what a deploy has built.
 pub fn Session.undo(mut s: Session) needs { Machine } fails { Error } {
     let op = s.state.in_progress.clone() ?? return
     if op.stage.touches_live() { s.app.restore(op)? }
     else if exists(s.app.record_file(op.target.id))? {
-        // The release command may still be running.
         s.app.control(.Stop, Service { name: s.app.release_service(), ..s.app.record(op.target.id)?.service })?
     }
-    // Saved before the cleanup, so a cleanup that keeps failing can't restart the app every poll.
     s.state.in_progress = .None
     s.save()?
     if op.kind is .Deploy { .. } { s.app.discard(op.target.id) }
 }
 
-/// Puts the previous version back, or takes the app down when there was none.
 fn App.restore(a: App, op: Operation) needs { Machine } fails { Error } {
     let failed = a.record(op.target.id)?.service
-    // The two may have different services, and both must be down before either starts.
     a.control(.Stop, failed)?
     let .Some(previous) = op.previous else {
         a.control(.Remove, failed)?
@@ -79,21 +69,18 @@ fn App.restore(a: App, op: Operation) needs { Machine } fails { Error } {
     a.retire(op.target.id, previous.id)?
 }
 
-/// Removes the service of a deployment that's no longer live, unless the live one uses it too.
 fn App.retire(a: App, id: u64, live: u64) needs { Machine } fails { Error } {
     let old = a.record(id)?.service
     if is_same_name(old.name, a.record(live)?.service.name) { return }
     for action in [Service.Action.Stop, .Remove] { a.control(action, old)? }
 }
 
-/// How long an app without a health check must run to count as healthy, in checks of one second.
 const STEADY: u64 = 5
 
 fn App.wait_until_healthy(a: App, d: Deployment) needs { Machine } fails { Error } {
     let checks: u64 = 0
     let problem = ""
     let is_healthy = wait_until<Error>(d.health_timeout) {
-        // The service must be up too, or another program on the port could answer for it.
         let is_running = Windows.status(a, d.service)? is .Running
         checks = if is_running { checks + 1 } else { 0 }
         problem = if is_running { problem_with(d.health) } else { "the service isn't running" }
@@ -102,7 +89,6 @@ fn App.wait_until_healthy(a: App, d: Deployment) needs { Machine } fails { Error
     if !is_healthy { fail .Release("$problem after ${d.health_timeout} seconds") }
 }
 
-/// What a health check finds wrong; empty when it passes or there's none.
 fn problem_with(health: Option<Health>) -> str needs { Network } {
     let .Some(h) = health else { return "" }
     match Network.probe(h) {
@@ -112,7 +98,6 @@ fn problem_with(health: Option<Health>) -> str needs { Network } {
     }
 }
 
-/// Polls every second until `is_done` or the time is up. Returns whether it got done.
 pub fn wait_until<E>(seconds: u64, is_done: || -> bool fails E) -> bool needs { std.sys.Clock } fails { E } {
     let deadline = std.sys.Clock.now() + seconds * NANOSECONDS
     while !is_done()? {
@@ -122,8 +107,6 @@ pub fn wait_until<E>(seconds: u64, is_done: || -> bool fails E) -> bool needs { 
     true
 }
 
-/// Deletes everything but the newest `keep` deployments that have been live, including leftovers of
-/// failed ones. It runs right after a deploy, so the live one is always the newest.
 pub fn Session.prune(mut s: Session, keep: u64) needs { Machine } fails { Error } {
     let count = s.state.history.len()
     if count > keep { s.state.history = s.state.history.slice(count - keep, count) }
@@ -134,13 +117,9 @@ pub fn Session.prune(mut s: Session, keep: u64) needs { Machine } fails { Error 
     }
 }
 
-/// Deletes a deployment that isn't live. A leftover does no harm, so a failure is only logged; the
-/// next successful deploy tries again.
 fn App.discard(a: App, id: u64) needs { Machine } {
     try {
         let record = a.record_file(id)
-        // Deleting a folder should never follow the links in it, but the app's data hangs on that.
-        // So the links go first, by other means, and nothing is deleted unless that worked.
         if exists(record)? { for link in a.record(id)?.links { Windows.unlink(under(a.deployment_folder(id), link))? } }
         remove_folder(a.deployment_folder(id))?
         remove_file("${a.deployment_folder(id)}.zip")?

@@ -1,65 +1,60 @@
-namespace tagalong
+namespace dep
 
 const VERSION: str = "0.3.0"
 const LOG_LINES: u64 = 50
 
-/// Deploys tagged GitHub releases to this Windows server.
 @derive(cli.Command)
-@cli.Command(name: "tagalong")
+@cli.Command(name: "dep", about: "Deploys tagged GitHub releases to this Windows server.")
 pub enum Command {
-    /// Create and lock down Tagalong's folders
+    @cli.Command(help: "Create and lock down dep's folders")
     Init
-    /// Poll every app until stopped
+    @cli.Command(help: "Poll every app until stopped")
     Run {
-        /// Seconds between polls
-        @cli.Command(positional: true, default: "60")
+        @cli.Command(positional: true, default: "60", help: "Seconds between polls")
         seconds: u64
     }
-    /// Poll once
+    @cli.Command(help: "Poll once")
     Poll {
-        /// Defaults to every app
-        @cli.Command(positional: true)
+        @cli.Command(positional: true, help: "Defaults to every app")
         app: Option<str>
     }
-    /// Show what's live
+    @cli.Command(help: "Show what's live")
     Status {
-        /// Defaults to every app
-        @cli.Command(positional: true)
+        @cli.Command(positional: true, help: "Defaults to every app")
         app: Option<str>
     }
-    /// Deploy the newest release, or a version, which pins it
+    @cli.Command(help: "Deploy the newest release, or a version, which pins it")
     Deploy {
         @cli.Command(positional: true)
         app: str
-        @cli.Command(positional: true)
+        @cli.Command(positional: true, help: "Defaults to the newest stable one")
         version: Option<str>
     }
-    /// Go back to an earlier deployment and pin it
+    @cli.Command(help: "Go back to an earlier deployment and pin it")
     Rollback {
         @cli.Command(positional: true)
         app: str
-        /// Defaults to the one before the live one
-        @cli.Command(positional: true)
+        @cli.Command(positional: true, help: "Defaults to the one before the live one")
         deployment: Option<u64>
     }
-    /// Stop automatic deploys
+    @cli.Command(help: "Stop automatic deploys")
     Pin {
         @cli.Command(positional: true)
         app: str
     }
-    /// Resume automatic deploys
+    @cli.Command(help: "Resume automatic deploys")
     Unpin {
         @cli.Command(positional: true)
         app: str
     }
-    /// Show the last lines of the deploy log
+    @cli.Command(help: "Show the last lines of the deploy log")
     Logs {
         @cli.Command(positional: true)
         app: str
     }
-    /// Manage secrets
+    @cli.Command(help: "Manage secrets")
     Secret { action: SecretCommand }
-    /// Create a volume from existing data
+    @cli.Command(help: "Create a volume from existing data")
     Import {
         @cli.Command(positional: true)
         app: str
@@ -68,7 +63,7 @@ pub enum Command {
         @cli.Command(positional: true)
         folder: str
     }
-    /// Validate a score.yaml
+    @cli.Command(help: "Validate a score.yaml")
     Check {
         @cli.Command(positional: true)
         file: str
@@ -77,7 +72,7 @@ pub enum Command {
 
 @derive(cli.Command)
 pub enum SecretCommand {
-    /// Encrypt a secret read from stdin
+    @cli.Command(help: "Encrypt a secret read from stdin")
     Set {
         @cli.Command(positional: true)
         name: str
@@ -85,9 +80,9 @@ pub enum SecretCommand {
 }
 
 pub fn main() -> u8 needs { Machine, std.sys.Env } {
-    let command = cli.try_parse_env_as<Command>("tagalong", VERSION) catch { usage => return cli.report(move usage) }
+    let command = cli.try_parse_env_as<Command>("dep", VERSION) catch { usage => return cli.report(move usage) }
     execute(command) catch { e => {
-        std.sys.Stdio.eprintln("tagalong: ${e.message()}")
+        std.sys.Stdio.eprintln("dep: ${e.message()}")
         1
     } }
 }
@@ -132,7 +127,6 @@ fn execute(command: Command) -> u8 needs { Machine, std.sys.Env } fails { Error 
 fn init() needs { Machine, std.sys.Env } fails { Error } {
     Windows.secure(home(), .None)?
     for folder in ["apps", "bin", "logs", "secrets", "state"] { make_folder(under(home(), folder))? }
-    // Each app's folder gets its own rules; an existing parent may hold other things.
     if !exists(apps_folder())? { Windows.secure(apps_folder(), .None)? }
 }
 
@@ -140,7 +134,6 @@ fn set_secret(name: str) needs { Machine, std.sys.Env } fails { Error } {
     let input = std.bytes.Bytes.new()
     while (std.sys.Stdio.read_in(mut input) catch { e => fail Error.from_io(e) }) > 0 {}
     let text = input.to_str() catch { std.Malformed { .. } => fail .Server("stdin isn't UTF-8 text") }
-    // PowerShell pipes add a byte order mark or a line ending that nobody typed.
     let value = text.trim_matches("\u{feff}\r\n")
     if !is_valid_name(name) || value.is_empty() { fail .Server("a secret needs a value, and a name of a-z, 0-9 and `-`") }
     save_file(under(home(), "secrets/$name"), Windows.encrypt(value)?)?
@@ -150,7 +143,6 @@ fn selected(name: Option<str>) -> Vec<App> needs { std.sys.Env, std.sys.Fs } fai
     if name is .Some(n) { [App.find(n)?] } else { App.all()? }
 }
 
-/// Opens an app for `work` while no other tagalong process can.
 fn locked<E>(a: App, work: (mut Session) -> Outcome fails E) -> Outcome needs { Machine } fails { Error, E } {
     std.sys.Fs.with_lock(a.lock_file(), .ExclusiveNonBlocking) {
         let s = Session.open(a)?
@@ -161,7 +153,6 @@ fn locked<E>(a: App, work: (mut Session) -> Outcome fails E) -> Outcome needs { 
     }
 }
 
-/// The exit code of a command on an app, after logging why it failed.
 fn exit_code(a: App, result: Result<Outcome, Error>) -> u8 needs { Machine } {
     match result {
         .Ok(.Idle) | .Ok(.Live { .. }) => 0
@@ -183,22 +174,20 @@ fn App.describe(a: App) -> str needs { std.sys.Fs } fails { Error } {
     "$out\n"
 }
 
-/// When to poll an app again.
 @derive(Copy)
 struct Backoff { failures: u64 = 0, until: u64 = 0 }
 
-/// Minutes grow 1, 2, 4, 8 and stop at 15, so a broken app or a rate limit isn't hammered.
 pub fn backoff_seconds(failures: u64) -> u64 {
     if failures == 0 { 0 } else { 60 * std.num.min(15, 1 << std.num.min(failures - 1, 4)) }
 }
 
 fn run(seconds: u64) needs { Machine, std.sys.Env } fails { Error } {
     if seconds < 10 || seconds > ONE_DAY { fail .Server("the interval must be 10 to $ONE_DAY seconds") }
-    print("tagalong $VERSION polling every $seconds seconds\n")?
+    print("dep $VERSION polling every $seconds seconds\n")?
     let backoffs: Map<str, Backoff> = Map.new()
     while true {
         let apps = App.all() catch { e => {
-            std.sys.Stdio.eprintln("tagalong: ${e.message()}")
+            std.sys.Stdio.eprintln("dep: ${e.message()}")
             []
         } }
         for a in apps {
@@ -206,7 +195,6 @@ fn run(seconds: u64) needs { Machine, std.sys.Env } fails { Error } {
             if std.sys.Clock.now() < backoff.until { continue }
             let code = exit_code(a, try locked<Error>(a) { mut s => s.poll()? })
             let failures = if code == 0 { 0 } else { backoff.failures + 1 }
-            // An app that's down mid-switch can't wait for the backoff.
             let pause = if code != 0 && a.is_mid_operation() { 10 } else { backoff_seconds(failures) }
             backoffs.insert(a.name.clone(), Backoff { failures, until: std.sys.Clock.now() + pause * NANOSECONDS })
         }

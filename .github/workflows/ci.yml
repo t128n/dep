@@ -23,10 +23,10 @@ jobs:
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
       - run: blood check --all-errors
       - run: blood lint src tests
+      - run: node tools/comments.mjs
       - run: blood test
-      - run: node --test pack/pack.test.mjs
+      - run: node --test pack/pack.test.mjs tools/comments.test.mjs
   windows:
-    # The same Windows version the agent is for.
     runs-on: windows-2022
     timeout-minutes: 40
     defaults: { run: { shell: pwsh } }
@@ -39,15 +39,15 @@ jobs:
           "$env:RUNNER_TEMP\blood\bin" >> $env:GITHUB_PATH
           "C:\Program Files\LLVM\bin" >> $env:GITHUB_PATH
       - run: blood --version; clang --version; curl.exe --version
-      - run: blood build tagalong.main -o tagalong.exe
-      - run: ./tagalong.exe --version
+      - run: blood build dep.main -o dep.exe
+      - run: ./dep.exe --version
       - name: End-to-end test
         run: ./e2e/run.ps1
       - uses: actions/upload-artifact@v4
         with:
-          name: tagalong-windows-x64
+          name: dep-windows-x64
           path: |
-            tagalong.exe
+            dep.exe
             install.ps1
   release:
     if: startsWith(github.ref, 'refs/tags/v')
@@ -56,8 +56,8 @@ jobs:
     permissions: { contents: write }
     steps:
       - uses: actions/download-artifact@v4
-        with: { name: tagalong-windows-x64 }
+        with: { name: dep-windows-x64 }
       - run: |
-          zip "tagalong-$GITHUB_REF_NAME-windows-x64.zip" tagalong.exe install.ps1
+          zip "dep-$GITHUB_REF_NAME-windows-x64.zip" dep.exe install.ps1
           gh release create "$GITHUB_REF_NAME" ./*.zip --verify-tag --generate-notes
         env: { GH_TOKEN: "${{ github.token }}", GH_REPO: "${{ github.repository }}" }

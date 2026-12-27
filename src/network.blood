@@ -1,10 +1,8 @@
-namespace tagalong
+namespace dep
 
-/// What Tagalong needs from the network. `Network.Curl` is the real one; tests bring their own.
 pub service Network default Network.Curl {
     fn get(request: Request) -> Reply fails { Error };
     fn download(request: Request, dest: str) fails { Error };
-    /// The HTTP status of a local health check, or `.None` when nothing answers.
     fn probe(health: Health) -> Option<u64>;
 }
 
@@ -14,7 +12,6 @@ pub struct Reply {
     pub status: u64
     pub etag: Option<str>
     pub body: str
-    /// Seconds the server asked to wait before the next request.
     pub wait: Option<u64>
 }
 
@@ -41,8 +38,6 @@ fn curl(args: Vec<str>, input: str, timeout_seconds: u64) -> str needs { std.sys
     run_program(program, all, input, timeout_seconds + 30)?
 }
 
-/// Sends a request to a server on the internet. Its headers go through stdin, because they hold
-/// the token.
 fn curl_https(r: Request, options: Vec<str>, timeout_seconds: u64) -> str needs { std.sys.Process, std.sys.Env } fails { Error } {
     if !r.url.starts_with("https://") || has_any(r.url, "") { fail .Server("refusing a URL that isn't https") }
     let headers = "Accept: ${r.accept}\nX-GitHub-Api-Version: 2022-11-28\n"
@@ -52,7 +47,7 @@ fn curl_https(r: Request, options: Vec<str>, timeout_seconds: u64) -> str needs 
         headers.push("Authorization: Bearer $token\n")
     }
     let args: Vec<str> = [
-        "--proto", "=https", "--proto-redir", "=https", "--connect-timeout", "20", "--globoff", "--user-agent", "tagalong"
+        "--proto", "=https", "--proto-redir", "=https", "--connect-timeout", "20", "--globoff", "--user-agent", "dep"
         "--header", "@-", "--url", r.url.clone()
     ]
     for option in options { args.push(option.clone()) }
@@ -61,7 +56,6 @@ fn curl_https(r: Request, options: Vec<str>, timeout_seconds: u64) -> str needs 
 
 fn parse_number(text: str) -> Option<u64> { (try std.num.parse_u64(text.trim())).ok() }
 
-/// Splits `curl --include` output into its headers and body. `now` is in Unix seconds.
 pub fn Reply.parse(raw: str, now: u64) -> Reply fails { Error } {
     let cut = raw.split_once("\r\n\r\n") catch { NotFound {} => fail .Server("curl returned no HTTP headers") }
     let lines = cut.before.split("\r\n")

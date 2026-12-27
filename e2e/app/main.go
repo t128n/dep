@@ -1,4 +1,3 @@
-// A small service that reports what the end-to-end test needs to know about how it runs.
 package main
 
 import (
@@ -15,7 +14,6 @@ var version, mode string
 
 type service struct{}
 
-// Execute answers Windows directly, which the `native` service manager needs.
 func (service) Execute(_ []string, requests <-chan svc.ChangeRequest, status chan<- svc.Status) (bool, uint32) {
 	status <- svc.Status{State: svc.Running, Accepts: svc.AcceptStop}
 	go serve()

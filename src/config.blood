@@ -1,8 +1,7 @@
-namespace tagalong
+namespace dep
 
 const ONE_DAY: u64 = 86_400
 
-/// `apps\<name>.toml`: how this server follows one repository.
 @derive(std.Json)
 @std.Json(deny_unknown_fields: true)
 pub struct Config {
@@ -11,15 +10,12 @@ pub struct Config {
     pub host: str = "github.com"
     pub token: Option<str> = .None
     pub tag: str = "v{version}"
-    /// A recipe on this server, used instead of the `score.yaml` in the zip.
     pub score: Option<str> = .None
     pub strip: u64 = 0
     pub keep: u64 = 3
-    /// In seconds, like `release_timeout`.
     pub health_timeout: u64 = 60
     pub release_timeout: u64 = 600
     pub allow_missing_digest: bool = false
-    /// False keeps polls from deploying; `tagalong deploy` still works.
     pub automatic: bool = true
     pub service: Config.Service = Config.Service {}
     pub resources: Map<str, Map<str, str>> = Map.new()

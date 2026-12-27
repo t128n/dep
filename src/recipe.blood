@@ -1,25 +1,20 @@
-namespace tagalong
+namespace dep
 
-const RELEASE_COMMAND: str = "tagalong/release-command"
+const RELEASE_COMMAND: str = "dep/release-command"
 
-/// A checked `score.yaml`.
 pub struct Recipe {
     pub name: str
     pub command: Vec<str>
     pub env: Map<str, str>
     pub health: Option<Health>
-    /// Resource name by folder inside the app, such as `storage/db`.
     pub volumes: Map<str, str>
-    /// Runs before each switch, such as a migration. Empty when there's none.
     pub release_command: Vec<str>
 }
 
-/// A local HTTP address that answers with a success once the app is ready.
 @derive(std.Json)
 @std.Json(deny_unknown_fields: true)
 pub struct Health { pub path: str, pub port: u64, pub scheme: str = "HTTP" }
 
-/// The parts of a Score file that Tagalong honours. It refuses the rest instead of ignoring it.
 @derive(std.Json)
 @std.Json(deny_unknown_fields: true)
 struct Score {
@@ -27,11 +22,9 @@ struct Score {
     metadata: Score.Metadata
     containers: Map<str, Score.Container>
     resources: Map<str, std.json.Value> = Map.new()
-    /// Lists ports for other platforms.
     service: Option<std.json.Value> = .None
 }
 
-/// May hold anything, so unknown keys are fine here.
 @derive(std.Json)
 struct Score.Metadata { name: str, annotations: Map<str, std.json.Value> = Map.new() }
 
@@ -61,9 +54,9 @@ pub fn Recipe.parse(text: str) -> Recipe fails { Error } {
     let score = decode_settings<Score>(yaml_value(doc, root)?)?
     if score.apiVersion != "score.dev/v1b1" { fail .Release("apiVersion must be score.dev/v1b1") }
     let containers = score.containers.values()
-    if containers.len() != 1 { fail .Release("Tagalong runs exactly one container per score.yaml") }
+    if containers.len() != 1 { fail .Release("dep runs exactly one container per score.yaml") }
     let container = containers[0].clone()
-    if container.image != "." { fail .Release("image must be \".\": Tagalong runs the files in the zip, not an image") }
+    if container.image != "." { fail .Release("image must be \".\": dep runs the files in the zip, not an image") }
     let command = container.command.clone()
     if command.is_empty() || command[0].is_empty() { fail .Release("`command` is empty") }
     for arg in container.args { command.push(arg.clone()) }
@@ -115,13 +108,12 @@ fn volumes_of(c: Score.Container, resources: Map<str, std.json.Value>) -> Map<st
 
 fn release_command_of(m: Score.Metadata) -> Vec<str> fails { Error } {
     for key in m.annotations.keys() {
-        if key.starts_with("tagalong/") && key != RELEASE_COMMAND { fail .Release("unknown annotation `$key`") }
+        if key.starts_with("dep/") && key != RELEASE_COMMAND { fail .Release("unknown annotation `$key`") }
     }
     let .Some(line) = m.annotations.get_cloned(RELEASE_COMMAND) else { return [] }
     split_command(line.as_str() ?? fail .Release("the release command must be text"))?
 }
 
-/// YAML as JSON. Quoted text stays text, so `"8080"` never turns into a number.
 fn yaml_value(doc: yaml.Doc, id: yaml.NodeId) -> std.json.Value fails { Error } {
     let node = doc.resolve(id) ?? fail .Release("score.yaml has a broken alias")
     let is_map = doc.kind(node) is .Map
@@ -130,7 +122,6 @@ fn yaml_value(doc: yaml.Doc, id: yaml.NodeId) -> std.json.Value fails { Error } 
         let values: Vec<std.json.Value> = []
         let next = doc.first_child(node)
         while next is .Some(child) {
-            // The children of a map take turns: a key, then its value.
             if is_map && keys.len() == values.len() { keys.push(doc.as_str(child) ?? fail .Release("score.yaml keys must be text")) }
             else { values.push(yaml_value(doc, child)?) }
             next = doc.next_child(node, child)
@@ -145,14 +136,12 @@ fn yaml_value(doc: yaml.Doc, id: yaml.NodeId) -> std.json.Value fails { Error } 
     .Str { value: doc.as_str(node) ?? "" }
 }
 
-/// Splits a command line into words. Double quotes keep spaces together; there's no other syntax.
 pub fn split_command(line: str) -> Vec<str> fails { Error } {
     let words: Vec<str> = []
     let word: Option<str> = .None
     let parts = line.replace("\t", " ").split("\"")
     if parts.len() % 2 == 0 { fail .Release("a command has an unclosed quote") }
     for i in 0..parts.len() {
-        // Odd parts were inside quotes, and continue the word they touch.
         let quoted = i % 2 == 1
         let pieces: Vec<str> = if quoted { [parts[i].clone()] } else { parts[i].split(" ") }
         for j in 0..pieces.len() {
@@ -167,7 +156,6 @@ pub fn split_command(line: str) -> Vec<str> fails { Error } {
     words
 }
 
-/// Puts this server's values into every placeholder.
 pub fn Recipe.fill(r: Recipe, values: Map<str, str>) -> Recipe fails { Error } {
     let env: Map<str, str> = Map.new()
     for (key, value) in r.env.entries() { env.insert(key.clone(), fill(value, values)?) }
@@ -180,7 +168,6 @@ fn fill_all(texts: Vec<str>, values: Map<str, str>) -> Vec<str> fails { Error } 
     out
 }
 
-/// Replaces `${metadata.name}` and `${resources.NAME.KEY}`; `$${` is a literal `${`.
 pub fn fill(text: str, values: Map<str, str>) -> str fails { Error } {
     let parts = text.split("$${")
     let out = parts[0].clone()

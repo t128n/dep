@@ -1,5 +1,3 @@
-// Builds the repository in the current folder and zips it for Tagalong.
-// usage: node pack.mjs <app> <version> <out-dir>
 import { execFileSync } from 'node:child_process'
 import { cpSync, copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
@@ -8,7 +6,6 @@ const windows = process.platform === 'win32'
 
 function run(program, args, env = {}) {
   console.log(`> ${program} ${args.join(' ')}`)
-  // npm is a .cmd file on Windows, which only a shell can start. Every argument here is fixed.
   execFileSync(program, args, { stdio: 'inherit', env: { ...process.env, ...env }, shell: windows && program === 'npm' })
 }
 
@@ -37,7 +34,6 @@ function buildNode(_app, stage) {
   for (const name of readdirSync('.')) {
     if (!skip.has(name)) cpSync(name, join(stage, name), { recursive: true, dereference: true })
   }
-  // The app carries its own Node, so a rollback restores the runtime too.
   if (windows) copyFileSync(process.execPath, join(stage, 'node.exe'))
   const start = /^node\s+([\w./-]+)$/.exec(scripts.start ?? '')
   return start && ['node', start[1]]

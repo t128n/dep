@@ -1,4 +1,3 @@
-# Reusable: builds a tagged commit and publishes a release Tagalong can deploy.
 name: Release app
 on:
   workflow_call:
@@ -12,10 +11,8 @@ permissions: {}
 concurrency:
   group: release-${{ inputs.tag }}
 jobs:
-  # Dependencies run their own scripts here, so this job never holds a token that can publish.
   build:
     permissions: { contents: read }
-    # Node modules with native code only build on Windows.
     runs-on: windows-2022
     steps:
       - uses: actions/checkout@v4
@@ -45,7 +42,6 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with: { name: "${{ inputs.app }}-zip" }
-      # gh uploads to a draft and publishes last, so a poll never sees a release without its zip.
       - env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}

@@ -1,4 +1,4 @@
-namespace tagalong
+namespace dep
 
 test "a release goes live with its volume, secret and migration" {
     provide { std.sys.Host } { assert play("""
@@ -51,7 +51,7 @@ test "a failed migration never stops the running version" {
         write sim/starts none
         publish 0.2.0 200 release-fails
         poll => failed: the release command failed
-        file sim/starts = none tagalong-billing-release
+        file sim/starts = none dep-billing-release
         app 0.1.0
         no apps/billing/deployments/2
         """) }
@@ -76,7 +76,7 @@ test "a migration that hangs is stopped, also after a crash" {
             reboot
             withdraw 0.1.0
             poll => idle
-            file sim/tagalong-billing-release.state = done
+            file sim/dep-billing-release.state = done
             """) }
     }
 }
@@ -93,7 +93,6 @@ test "a tampered download is refused" {
 }
 
 test "a power cut at any step is undone, and the version still deploys later" {
-    // Every call the agent makes, and more, so the loop runs off the end of each.
     for op in ["secure", "grant", "link", "unlink", "apply", "start", "stop", "state", "remove"] {
         for nth in 1..=5 {
             provide { std.sys.Host } { assert play("""
@@ -110,7 +109,7 @@ test "a power cut at any step is undone, and the version still deploys later" {
                 publish 0.2.0 200
                 deploy => live 0.2.0
                 file sim/other.state = running
-                no sim/tagalong-billing.state
+                no sim/dep-billing.state
                 file apps/billing/data/uploads/a.txt = precious
                 """) }
         }
@@ -285,7 +284,7 @@ test "changing the manager, name and account moves the service, and rollback mov
             poll => live 0.2.0
             file sim/billing.json = {
             lacks home/state/billing.2.json hunter2
-            no sim/tagalong-billing.state
+            no sim/dep-billing.state
             file sim/billing.state = running
             rollback => live 0.1.0
             app 0.1.0
@@ -303,7 +302,7 @@ test "configuration mistakes never touch the live app, or anyone else's service"
         ("service.name = \"Spooler\"", "error: service Spooler already exists")
         ("service.manager = \"nssm\"", "error: nssm.exe is missing")
         ("service.account = \"x\"; service.password = \"secret:none\"", "error: secret `none` doesn't exist")
-        ("service.name = \"Tagalong-billing-release\"", "error")
+        ("service.name = \"dep-billing-release\"", "error")
     ] {
         provide { std.sys.Host } { assert play("""
             publish 0.1.0 200
@@ -324,7 +323,7 @@ test "a rename that only changes case keeps the service" {
     provide { std.sys.Host } { assert play("""
         publish 0.1.0 200
         poll => live
-        config service.name = "Tagalong-Billing"
+        config service.name = "dep-Billing"
         publish 0.2.0 200
         poll => live 0.2.0
         app 0.2.0

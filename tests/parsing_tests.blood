@@ -1,4 +1,4 @@
-namespace tagalong
+namespace dep
 
 fn config_problem(text: str) -> str { try { let _ = Config.parse(text)?; "fine" } catch { e => e.message() } }
 fn recipe_problem(text: str) -> str { try { let _ = Recipe.parse(text)?; "fine" } catch { e => e.message() } }
@@ -9,8 +9,8 @@ test "config mistakes are named" {
     let cases: Vec<(str, str)> = [
         ("", "fine")
         ("host = 'acme.ghe.com'\n[resources.db]\nurl = 'x'\n[service]\nmanager = 'native'\naccount = 'ACME\\svc$'", "fine")
-        ("kep = 3", "`kep` isn't a setting Tagalong knows")
-        ("[service]\nuser = 'x'", "`user` isn't a setting Tagalong knows")
+        ("kep = 3", "`kep` isn't a setting dep knows")
+        ("[service]\nuser = 'x'", "`user` isn't a setting dep knows")
         ("keep = 'three'", "`keep` is missing or isn't a whole number")
         ("keep = 0", "`keep` must be at least 1")
         ("tag = 'latest'", "`tag` must contain {version} once")
@@ -33,15 +33,15 @@ test "the recipe refuses what it can't honour" {
     let two = "resources: {a: {type: volume}, b: {type: volume}}"
     let cases: Vec<(str, str, str)> = [
         ("", "", "fine")
-        ("livenessProbe: {}", "", "`livenessProbe` isn't a setting Tagalong knows")
-        ("resources: {limits: {cpu: '1'}}", "", "`resources` isn't a setting Tagalong knows")
+        ("livenessProbe: {}", "", "`livenessProbe` isn't a setting dep knows")
+        ("resources: {limits: {cpu: '1'}}", "", "`resources` isn't a setting dep knows")
         ("variables: {PORT: 8080}", "", "the variable PORT must be text; put it in quotes")
         ("readinessProbe: {httpGet: {path: health, port: 80}}", "", "readinessProbe.httpGet needs a path like /health and a port, over HTTP")
         ("volumes: {Up: {source: '$${resources.a}'}, up/x: {source: '$${resources.b}'}}", "$two", "volumes `Up` and `up/x` overlap")
         ("volumes: {x: {source: '$${resources.a}'}, y: {source: '$${resources.a}'}}", "$two", "resource `a` is mounted twice")
         ("volumes: {x: {source: '$${resources.z}'}}", "$two", "volumes.x.source must be $${resources.NAME}, with NAME under `resources`")
         ("volumes: {../x: {source: '$${resources.a}'}}", "$two", "`../x` isn't a safe relative path")
-        ("", "extra: 1", "`extra` isn't a setting Tagalong knows")
+        ("", "extra: 1", "`extra` isn't a setting dep knows")
     ]
     for (container, rest, want) in cases { assert recipe_problem(recipe(container, rest)) == want }
     assert recipe_problem(recipe("", "").replace("'.'", "nginx")).starts_with("image must be")

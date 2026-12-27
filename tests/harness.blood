@@ -1,17 +1,8 @@
-namespace tagalong
-
-// A server on a real temporary disk, driven by a script with one step per line:
-//   publish <version> <health status> [extra files]   release a zip      withdraw <version>
-//   poll | deploy [version] | rollback | pin | unpin | import <dir>      each may end in `=> <start of the outcome>`
-//   app <version>|nothing          what the running service serves
-//   file <path> = <text>           lacks <path> <text>           no <path>           write <path> <text>           remove <path>
-//   fail cut|glitch <op> <n>       the nth call of an op fails; after a cut everything fails until `reboot`
-// Paths start in the temporary folder: `home`, `apps` or `sim`, which holds GitHub and the services.
-// A file sim/<name>.state alone is a foreign service. The files sim/disk-full and sim/stuck make copies of b.txt, or deletions of deployments, fail.
+namespace dep
 
 const RECIPE: str = """
 apiVersion: score.dev/v1b1
-metadata: {name: billing, annotations: {tagalong/release-command: './migrate.exe up'}}
+metadata: {name: billing, annotations: {dep/release-command: './migrate.exe up'}}
 containers:
   app:
     image: "."
@@ -50,7 +41,6 @@ layer Network.Fake(move sim: str): Network needs { std.sys.Fs } {
     fn probe(_health: Health) -> Option<u64> { parse_number(text("${text("$sim/serving")}/http-status")) }
 }
 
-/// Fails when the script asked for it, or while the power is off.
 fn strike(sim: str, op: str) needs { std.sys.Fs } fails { Error } {
     if has("$sim/dead") { fail .Server("the power is off") }
     let plan = "${text("$sim/fail-on")}  ".split(" ")
@@ -62,7 +52,6 @@ fn strike(sim: str, op: str) needs { std.sys.Fs } fails { Error } {
     fail .Server("${plan[0]} at $op")
 }
 
-/// Whether a service belongs to someone else. Windows ignores case in service names.
 fn is_foreign(sim: str, name: str) -> bool needs { std.sys.Fs } {
     has("$sim/${std.text.lower(name)}.state") && !has("$sim/${std.text.lower(name)}.json")
 }
@@ -89,7 +78,7 @@ layer Windows.Fake(move sim: str): Windows needs { std.sys.Fs } {
         let state = "$sim/${std.text.lower(s.name)}.state"
         let settings = "$sim/${std.text.lower(s.name)}.json"
         if is_foreign(sim, s.name) {
-            if action is .Check | .Apply { fail .Server("service ${s.name} already exists and isn't Tagalong's") }
+            if action is .Check | .Apply { fail .Server("service ${s.name} already exists and isn't dep's") }
             return
         }
         match action {
@@ -152,7 +141,6 @@ fn outcome(r: Result<Outcome, Error>) -> str {
     match r { .Ok(.Idle) => "idle", .Ok(.Live { version }) => "live $version", .Ok(.Failed { reason }) => "failed: $reason", .Err(e) => "error: ${e.message()}" }
 }
 
-/// Runs one step and returns what it showed, next to what the script wants.
 fn step(root: str, a: App, line: str) -> (str, str) needs { Machine } fails { Error } {
     let cut = line.split_once(" => ") catch { NotFound {} => std.text.Pair { before: line.clone(), after: "" } }
     let w = cut.before.trim().split(" ")
@@ -170,7 +158,7 @@ fn step(root: str, a: App, line: str) -> (str, str) needs { Machine } fails { Er
         "file" => return (text(path), w[3].clone()),
         "no" => return (if has(path) { "$arg exists" } else { "" }, ""),
         "lacks" => return (if text(path).contains(w[2]) { "$arg holds ${w[2]}" } else { "" }, ""),
-        "app" => return (if text("$root/sim/tagalong-billing.state") == "running" { text("${text("$root/sim/serving")}/billing.exe") } else { "nothing" }, arg),
+        "app" => return (if text("$root/sim/dep-billing.state") == "running" { text("${text("$root/sim/serving")}/billing.exe") } else { "nothing" }, arg),
         "poll" | "deploy" | "rollback" | "pin" | "unpin" | "import" => return (outcome(try {
             let s = Session.open(a)?
             match w[0] {
@@ -187,10 +175,9 @@ fn step(root: str, a: App, line: str) -> (str, str) needs { Machine } fails { Er
     ("", "")
 }
 
-/// Runs a script on a fresh server. The first step that goes wrong is printed.
 fn play(script: str) -> bool needs { std.sys.Host } {
     let problem = try {
-        let t = std.r#test.TempDir.with_prefix("tagalong")?
+        let t = std.r#test.TempDir.with_prefix("dep")?
         defer std.r#test.TempDir.close(move t)?
         let root = t.path().clone()
         provide { Network.Fake("$root/sim"), Windows.Fake("$root/sim"), std.sys.Fs.Bad("$root/sim") } {

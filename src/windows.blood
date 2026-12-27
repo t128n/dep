@@ -1,14 +1,9 @@
-namespace tagalong
+namespace dep
 
-/// What Tagalong needs from Windows. `Windows.PowerShell` is the real one; tests bring their own.
 pub service Windows default Windows.PowerShell {
-    /// Makes `path` a folder that administrators, the system and the group `readers` can open.
     fn secure(path: str, readers: Option<str>) fails { Error };
-    /// Lets `group` write to a folder that `secure` has just made.
     fn grant(path: str, group: str) fails { Error };
-    /// Makes `path` a link to the folder `target`.
     fn link(path: str, target: str) fails { Error };
-    /// Removes a link and never what it points to. A real folder is left alone.
     fn unlink(path: str) fails { Error };
     fn encrypt(text: str) -> str fails { Error };
     fn decrypt(text: str) -> str fails { Error };
@@ -16,7 +11,6 @@ pub service Windows default Windows.PowerShell {
     fn status(app: App, service: Service) -> Service.Status fails { Error };
 }
 
-/// What a deployment runs, whichever service manager runs it.
 @derive(std.Json)
 pub struct Service {
     pub name: str
@@ -27,9 +21,7 @@ pub struct Service {
     pub logs: str
     pub env: Map<str, str>
     pub account: Option<str>
-    /// Recorded as a `secret:` reference; it's only opened to hand it to Windows.
     pub password: Option<str>
-    /// Starts at boot and after a crash. The release command doesn't.
     pub automatic: bool
 }
 
@@ -40,12 +32,9 @@ pub enum Service.Manager { Winsw, Nssm, Native }
 @derive(std.Json, Eq, Copy)
 @std.Json(rename_all: "lowercase")
 pub enum Service.Action {
-    /// Refuses what `Apply` couldn't do, without changing anything.
     Check
-    /// Points a stopped service at its program, and creates it when it's missing.
     Apply
     Start
-    /// Waits until the service has stopped. A missing one is fine.
     Stop
     Remove
 }
@@ -56,19 +45,15 @@ pub enum Service.Status {
     Missing
     Pending
     Running
-    /// Stopped by itself or by request, without an error.
     Done
     Failed
 }
 
-/// Does something to an app's service. A password that can't be opened isn't sent: Windows still
-/// knows the one it has, and the way back to an old version must not hang on it.
 pub fn App.control(a: App, action: Service.Action, s: Service) needs { std.sys.Fs, Windows } fails { Error } {
     let password = (try a.reveal_option(s.password)).ok() ?? .None
     Windows.control(a, action, Service { password, ..s.clone() })?
 }
 
-/// Checks a service that's about to be switched to, including its password.
 pub fn App.check_service(a: App, s: Service) needs { std.sys.Fs, Windows } fails { Error } {
     let _ = a.reveal_option(s.password)?
     a.control(.Check, s)?

@@ -1,9 +1,7 @@
-namespace tagalong
+namespace dep
 
-/// One repository on github.com, a tenant on ghe.com or a GitHub Enterprise Server.
 pub struct GitHub { pub host: str, pub repo: str, pub token: Option<str> }
 
-/// The last list GitHub sent, kept beside its ETag so a 304 still has a list to plan from.
 @derive(std.Json)
 struct GitHub.Cache { source: str, etag: Option<str>, releases: Vec<Release> }
 
@@ -23,12 +21,10 @@ fn GitHub.request(g: GitHub, path: str, accept: str, etag: Option<str>) -> Reply
     fail .Server("GitHub, ${g.repo}/$path: HTTP ${reply.status}, $why$wait")
 }
 
-/// The release list, from GitHub or from the file `cache` when nothing changed.
 pub fn GitHub.releases(g: GitHub, cache: str) -> Vec<Release> needs { std.sys.Fs, Network } fails { Error } {
     let source = "${g.host}/${g.repo}"
     let known = GitHub.Cache { source: source.clone(), etag: .None, releases: [] }
     if exists(cache)? {
-        // A damaged cache only costs one full answer.
         let saved = (try load<GitHub.Cache>(cache)).ok() ?? known.clone()
         if saved.source == source { known = saved }
     }
@@ -45,7 +41,6 @@ pub fn GitHub.commit_of(g: GitHub, tag: str) -> str needs { Network } fails { Er
     g.request(path, "application/vnd.github.sha", .None)?.body.trim()
 }
 
-/// Downloads an asset and checks it against GitHub's digest. Returns its SHA-256.
 pub fn GitHub.download(g: GitHub, asset: Release.Asset, dest: str) -> str needs { std.sys.Fs, Network } fails { Error } {
     Network.download(Request { url: asset.url.clone(), accept: "application/octet-stream", token: g.token.clone() }, dest)?
     let sha256 = file_sha256(dest)?

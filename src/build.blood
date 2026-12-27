@@ -1,7 +1,5 @@
-namespace tagalong
+namespace dep
 
-/// Builds a whole deployment beside the live one, ready to switch to. Nothing here touches the live
-/// app.
 pub fn Session.build(mut s: Session, config: Config, c: Candidate) needs { Machine } fails { Error } {
     let id = s.enter(.DownloadBundle)?.target.id
     let folder = s.app.deployment_folder(id)
@@ -20,7 +18,6 @@ pub fn Session.build(mut s: Session, config: Config, c: Candidate) needs { Machi
     if config.score is .None && !exists(score_file)? { fail .Release("the zip has no score.yaml; keep one on the server and set `score`") }
     let score = read_file(score_file)?
     let raw = Recipe.parse(score)?
-    // Windows shows every user the command line of a service.
     if config.service.manager is .Native && (raw.command.any { word => word.contains("$${resources.") }) {
         fail .Server("with service.manager = \"native\", pass `$${resources...}` in variables, not in the command")
     }
@@ -51,7 +48,6 @@ fn App.fetch(a: App, config: Config, c: Candidate, dest: str) -> Deployment.Sour
     Deployment.Source { tag: c.tag.clone(), commit, asset: c.asset.name.clone(), digest: c.asset.digest.clone(), sha256 }
 }
 
-/// What this server puts into a recipe's placeholders.
 fn App.values(a: App, config: Config, name: str) -> Map<str, str> needs { std.sys.Fs, Windows } fails { Error } {
     let values: Map<str, str> = Map.new()
     values.insert("metadata.name", name.clone())
@@ -75,13 +71,11 @@ fn App.service(a: App, config: Config, recipe: Recipe, folder: str) -> Service n
     service
 }
 
-/// The same service with another command.
 fn Service.running(s: Service, folder: str, command: Vec<str>) -> Service needs { std.sys.Fs } fails { Error } {
     let args = [std.sys.win_quote_arg(command[i]) for i in 1..command.len()]
     Service { program: find_program(folder, command[0])?, arguments: std.text.join(args, " "), ..s.clone() }
 }
 
-/// Finds a program in the deployment, or leaves a bare name such as `node` for `PATH`.
 fn find_program(folder: str, program: str) -> str needs { std.sys.Fs } fails { Error } {
     let name = std.text.strip_prefix(program, "./") catch { NotFound {} => program.clone() }
     let is_bare = !has_any(program, "/\\:")
@@ -92,9 +86,6 @@ fn find_program(folder: str, program: str) -> str needs { std.sys.Fs } fails { E
     program.clone()
 }
 
-/// Runs a release's command, such as a migration, to its end. It's a one-shot service, so it never
-/// has the agent's rights. That always takes WinSW, which reports the command's exit code and needs
-/// no cooperation from it.
 fn App.run_release_command(a: App, like: Service, timeout: u64) needs { Machine } fails { Error } {
     let once = Service { name: a.release_service(), manager: .Winsw, automatic: false, ..like.clone() }
     for action in [Service.Action.Stop, .Apply, .Start] { a.control(action, once)? }
@@ -112,7 +103,6 @@ fn App.run_release_command(a: App, like: Service, timeout: u64) needs { Machine 
     }
 }
 
-/// Finds out what would stop a switch, or the way back, while everything still runs.
 pub fn Session.preflight(s: Session, id: u64) needs { std.sys.Fs, Windows } fails { Error } {
     s.app.check_service(s.app.record(id)?.service)?
     if s.state.live is .Some(live) { s.app.control(.Check, s.app.record(live.id)?.service)? }

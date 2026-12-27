@@ -1,15 +1,11 @@
-namespace tagalong
+namespace dep
 
-/// Everything a deployment touches.
 pub bundle Machine = { std.sys.Fs, std.sys.Clock, std.sys.Stdio, Network, Windows }
 
-/// An app and its state, held by the one process that has the app's lock.
 pub struct Session { pub app: App, pub state: State }
 
-/// How a command on an app ended. `Failed` is the release's fault, and the app is back where it was.
 pub enum Outcome { Idle, Live { version: str }, Failed { reason: str } }
 
-/// Loads the app's state and first undoes what an interrupted run left behind.
 pub fn Session.open(app: App) -> Session needs { Machine } fails { Error } {
     let s = Session { app: app.clone(), state: State.load(app.state_file())? }
     if s.state.in_progress is .Some(op) {
@@ -29,7 +25,6 @@ pub fn App.github(a: App, config: Config) -> GitHub needs { std.sys.Fs, Windows 
     GitHub { host: config.host.clone(), repo: config.repo.clone(), token: a.reveal_option(config.token)? }
 }
 
-/// Deploys the newest release, if there's one this app should move to.
 pub fn Session.poll(mut s: Session) -> Outcome needs { Machine } fails { Error } {
     let config = s.app.config()?
     if s.state.pinned.is_some() || !config.automatic { return .Idle }
@@ -37,7 +32,6 @@ pub fn Session.poll(mut s: Session) -> Outcome needs { Machine } fails { Error }
     s.deploy(config, c, .None)?
 }
 
-/// A deploy someone asked for. Naming a version pins it; asking for the newest unpins the app.
 pub fn Session.deploy_version(mut s: Session, version: Option<str>) -> Outcome needs { Machine } fails { Error } {
     let config = s.app.config()?
     let c = requested(s.releases(config)?, config, version) ?? fail .Server("no matching release has the asset `${config.asset}`")
@@ -60,8 +54,6 @@ fn Session.deploy(mut s: Session, config: Config, c: Candidate, pin: Option<str>
     outcome
 }
 
-/// Goes back to a deployment that's still on disk and pins it, so the next poll doesn't undo it.
-/// Without an `id` that's the one before the live one.
 pub fn Session.rollback(mut s: Session, id: Option<u64>) -> Outcome needs { Machine } fails { Error } {
     let live = s.state.live.clone() ?? fail .Server("nothing is deployed yet")
     let earlier = s.state.history.filter { d => if id is .Some(wanted) { d.id == wanted && wanted != live.id } else { d.id < live.id } }
@@ -74,7 +66,6 @@ pub fn Session.rollback(mut s: Session, id: Option<u64>) -> Outcome needs { Mach
     s.conclude(try s.switch())?
 }
 
-/// Stops automatic deploys and keeps the live version.
 pub fn Session.pin(mut s: Session) -> Outcome needs { Machine } fails { Error } {
     let live = s.state.live.clone() ?? fail .Server("nothing is deployed yet")
     s.state.pinned = .Some(live.version)
