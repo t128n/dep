@@ -1,0 +1,83 @@
+namespace dep
+
+fn next(mut r: u64, n: u64) -> u64 {
+    r = (r * 1103515245 + 12345) % 2147483648
+    (r / 65536) % n
+}
+
+fn a_command(mut r: u64, mut version: u64) -> str {
+    let kinds: Vec<str> = ["200", "200", "200 @no-migration", "500", "200 crashes", "200 release-fails"]
+    let ops: Vec<str> = ["secure", "grant", "link", "unlink", "check", "apply", "start", "stop", "remove", "state", "save", "decrypt"]
+    match next(mut r, 12) {
+        0 | 1 | 2 => { version += 1; "publish 0.$version.0 ${kinds[next(mut r, kinds.len())]}" }
+        3 | 4 | 5 => "poll"
+        6 => "rollback"
+        7 => "unpin"
+        8 => if version > 0 { "deploy 0.${1 + next(mut r, version)}.0" } else { "deploy" }
+        9 => "fail cut ${ops[next(mut r, ops.len())]} ${1 + next(mut r, 12)}"
+        10 => "fail glitch ${ops[next(mut r, ops.len())]} ${1 + next(mut r, 12)}"
+        _ => "reboot"
+    }
+}
+
+fn broken(root: str, a: App, got: str, was_live: bool) -> str needs { Machine } fails { Error } {
+    let state = State.load(a.state_file())?
+    let running = if text("$root/sim/dep-billing.state") == "running" { text("${text("$root/sim/serving")}/billing.exe") } else { "nothing" }
+    if state.in_progress.is_some() { return "still mid-operation" }
+    let live = if state.live is .Some(d) { d.version } else { "nothing" }
+    if running != live { return "state says $live, but $running runs" }
+    if was_live && live == "nothing" { return "a live app is gone" }
+    if live != "nothing" {
+        if text("${text("$root/sim/serving")}/http-status") != "200" { return "a sick version is live" }
+        if text("$root/apps/billing/data/uploads/mine.txt") != "mine" && was_live { return "data is lost" }
+        for d in state.history { if !has(a.deployment_folder(d.id)) { return "history names a deleted deployment ${d.id}" } }
+        for link in a.record((state.live ?? return "").id)?.links { if !has("$root/apps/billing/deployments/${(state.live ?? return "").id}/$link/mine.txt") && was_live { return "the live app can't see its data" } }
+    }
+    ""
+}
+
+test "explore" (seed: u64) {
+    provide { std.sys.Host } {
+        let script = ""
+        let problem = try {
+            let t = std.r#test.TempDir.with_prefix("dep")?
+            defer std.r#test.TempDir.close(move t)?
+            let root = t.path().clone()
+            let env = std.sys.EnvMap.from([("PATH", "/system")]) catch { std.Malformed { .. } => fail Error.Server("bad environment") }
+            let found = ""
+            provide { std.sys.Clock.Test, std.sys.Env.Fixed(env), std.sys.Stdio.Null, Network.Fake("$root/sim"), Windows.Fake("$root/sim"), Mise.Fake("$root/sim"), std.sys.Fs.Bad("$root/sim") } {
+                let a = App { name: "billing", home: "$root/home", folder: "$root/apps/billing" }
+                for d in ["home/logs", "home/state", "sim"] { make_folder("$root/$d")? }
+                put(a.config_file(), CONFIG)?
+                put("$root/home/bin/dep.exe", "dep")?
+                put("$root/home/secrets/billing-db", "sealed:postgres://p&w")?
+                put("$root/sim/releases.json", "[]")?
+                let r = seed * 7919 + 17
+                let version: u64 = 0
+                let was_live = false
+                for i in 0..40 {
+                    let is_end = i >= 37
+                    let line = if i == 37 { "reboot" } else if is_end { "poll" } else { a_command(mut r, mut version) }
+                    let (got, _) = step(root, a, line)?
+                    script.push("$line => ${got.replace("$root/", "")}\n")
+                    let w = line.split(" ")[0]
+                    if w != "poll" && w != "rollback" && w != "deploy" && w != "unpin" { continue }
+                    if got.starts_with("error") && !(i == 39) { continue }
+                    found = if i == 39 && got.starts_with("error") { "recovery ends in $got" } else { broken(root, a, got, was_live)? }
+                    if !found.is_empty() { break }
+                    if !was_live && (State.load(a.state_file())?).live.is_some() {
+                        put("$root/apps/billing/data/uploads/mine.txt", "mine")?
+                        was_live = true
+                    }
+                }
+            }
+            found
+        } catch {
+            Error.Server(m) => "stopped: $m"
+            Error.Release(m) => "stopped: $m"
+            std.sys.IoError { path, .. } => "stopped: can't use $path"
+        }
+        if !problem.is_empty() { std.sys.Stdio.eprintln("SEED $seed: $problem\n$script") }
+        assert problem.is_empty()
+    }
+}

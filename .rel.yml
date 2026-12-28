@@ -1,0 +1,7 @@
+name: dep
+version: 0.6.0
+tag: v
+version-files: src/main.blood
+build: sh tools/release.sh
+artifacts: dist/*
+publish: pkg:git/github.com/t128n/rel@0.2.1#recipes/github.sh
