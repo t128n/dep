@@ -2,7 +2,7 @@
 
 dep keeps apps on a Windows server at their newest GitHub release. The server polls for releases, runs each app as a Windows service, and brings the old version back when a new one fails.
 
-> **Not yet proven on Windows Server 2022.** The end-to-end test in `e2e/run.ps1` hasn't run yet. Don't deploy real apps until the `windows` CI job is green.
+> **Early version.** Every change is tested on Windows Server 2022, but dep hasn't run real apps for long yet. Try it with an unimportant one first.
 
 ```powershell
 .\dep.exe install          # once per server
