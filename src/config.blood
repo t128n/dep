@@ -26,9 +26,7 @@ pub struct Config.Service {
 }
 
 pub fn Config.parse(text: str) -> Config fails { Error } {
-    let doc = toml.parse(text) catch { toml.Error { line, msg, .. } => fail .Server("line $line: $msg") }
-    let settings = std.json.Value.parse(toml.encode_json(doc, false)) catch { std.json.Bad { .. } => fail .Server("can't be read") }
-    let config = decode_settings<Config>(settings) catch { e => fail e.on_server() }
+    let config = decode_toml<Config>(text)?
     config.validate()?
     config
 }

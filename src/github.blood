@@ -1,13 +1,13 @@
 namespace dep
 
-pub struct GitHub { pub host: str, pub repo: str, pub token: Option<str> }
+pub struct GitHub { pub host: str, pub repo: str, pub token: Option<str>, pub proxy: Option<str> }
 
 @derive(std.Json)
 struct GitHub.Cache { source: str, etag: Option<str>, releases: Vec<Release> }
 
 fn GitHub.request(g: GitHub, path: str, accept: str, etag: Option<str>) -> Reply needs { Network } fails { Error } {
     let api = if g.host == "github.com" || g.host.ends_with(".ghe.com") { "https://api.${g.host}" } else { "https://${g.host}/api/v3" }
-    let reply = Network.get(Request { url: "$api/repos/${g.repo}/$path", accept: accept.clone(), token: g.token.clone(), etag: etag.clone() })?
+    let reply = Network.get(Request { url: "$api/repos/${g.repo}/$path", accept: accept.clone(), token: g.token.clone(), proxy: g.proxy.clone(), etag: etag.clone() })?
     let why = match reply.status {
         200 | 304 => return reply
         401 => "the token is wrong or expired"
@@ -41,7 +41,7 @@ pub fn GitHub.commit_of(g: GitHub, tag: str) -> str needs { Network } fails { Er
 }
 
 pub fn GitHub.download(g: GitHub, asset: Release.Asset, dest: str) -> str needs { std.sys.Fs, Network } fails { Error } {
-    Network.download(Request { url: asset.url.clone(), accept: "application/octet-stream", token: g.token.clone() }, dest)?
+    Network.download(Request { url: asset.url.clone(), accept: "application/octet-stream", token: g.token.clone(), proxy: g.proxy.clone() }, dest)?
     let sha256 = file_sha256(dest)?
     if asset.digest is .Some(digest) {
         if digest != "sha256:$sha256" { fail .Server("${asset.name} doesn't match GitHub's digest: expected $digest, got sha256:$sha256") }

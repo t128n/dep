@@ -34,6 +34,8 @@ pub fn App.logs(a: App) -> str { under(a.folder, "logs") }
 pub fn App.data(a: App) -> str { under(a.folder, "data") }
 pub fn App.scratch(a: App) -> str { under(a.data(), "_app") }
 
+pub fn App.service_folder(a: App) -> str { under(a.folder, "service") }
+
 pub fn App.group(a: App) -> str { "dep-${a.name}" }
 pub fn App.release_service(a: App) -> str { "${a.group()}-release" }
 
@@ -60,5 +62,5 @@ pub fn App.say(a: App, message: str) needs { std.sys.Fs, std.sys.Stdio, std.sys.
     let text = message.replace("\r", "").replace("\n", " | ")
     let line = "${std.time.format_rfc3339(std.sys.Clock.wall())} ${a.name}: $text\n"
     std.sys.Stdio.write_out(line) catch { e => std.sys.Stdio.eprintln("can't print: ${e.kind}") }
-    append(a.log_file(), line) catch { e => std.sys.Stdio.eprintln("can't write to ${e.path}: ${e.kind}") }
+    append_capped(a.log_file(), line) catch { e => std.sys.Stdio.eprintln("can't write to ${e.path}: ${e.kind}") }
 }

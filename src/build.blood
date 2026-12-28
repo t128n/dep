@@ -72,10 +72,16 @@ fn Service.running(s: Service, folder: str, command: Vec<str>, tools: Vec<Tool>)
     Service { program: find_program(folder, command[0], tools)?, arguments: std.text.join(args, " "), ..s.clone() }
 }
 
+pub fn is_path(program: str) -> bool { has_any(program, "/\\:") }
+
+pub fn program_path(program: str) -> str fails { Error } {
+    safe_relative(std.text.strip_prefix(program, "./") catch { NotFound {} => program.clone() })?
+}
+
 fn find_program(folder: str, program: str, tools: Vec<Tool>) -> str needs { std.sys.Fs } fails { Error } {
-    let name = std.text.strip_prefix(program, "./") catch { NotFound {} => program.clone() }
-    let is_bare = !has_any(program, "/\\:")
-    let inside = under(folder, safe_relative(name)?)
+    let name = program_path(program)?
+    let is_bare = !is_path(program)
+    let inside = under(folder, name)
     if exists(inside)? { return inside }
     if is_bare {
         let file = if std.text.lower(name).ends_with(".exe") { name.clone() } else { "$name.exe" }

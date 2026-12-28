@@ -21,10 +21,15 @@ function Wait-For($what, $test) {
 function Publish($version, $mode = '') {
   Push-Location "$repo\e2e\app"
   Set-Content values.go "package main`nfunc init() { version = `"$version`"; mode = `"$mode`" }"
-  node "$repo\pack\pack.mjs" demo $version out | Out-Host
-  if ($LASTEXITCODE -ne 0) { throw 'pack failed' }
-  Move-Item "out\demo-$version-windows-x64.zip" "$sim\demo\" -Force
+  go build -o demo.exe .
+  if ($LASTEXITCODE -ne 0) { throw 'go build failed' }
+  Pack demo $version @('demo.exe', 'score.yaml')
   Pop-Location
+}
+function Pack($name, $version, $files) {
+  $zip = "$sim\$name\$name-$version-windows-x64.zip"
+  Compress-Archive $files $zip -Force
+  Check "$name $version is a valid release" (Invoke-Dep check $zip) 0
 }
 function Deploy($version) {
   Publish $version
@@ -36,7 +41,7 @@ function Set-App($name, $service = '') {
   Set-Content "$root\apps\$name.toml" "host = `"localhost:8443`"`ntoken = `"secret:github`"`nrepo = `"acme/$name`"`nasset = `"$name-{version}-windows-x64.zip`"`nkeep = 2`nhealth_timeout = 15`n[resources.db]`nurl = `"secret:demo-db`"`n[service]`n$service"
 }
 
-New-Item -ItemType Directory -Force "$sim\demo", "$sim\web", "$sim\tooled", "$sim\squat" | Out-Null
+New-Item -ItemType Directory -Force "$sim\demo", "$sim\tooled", "$sim\squat" | Out-Null
 $cert = New-SelfSignedCertificate -DnsName localhost, assets.test -CertStoreLocation Cert:\LocalMachine\My
 Export-PfxCertificate $cert -FilePath "$sim\cert.pfx" -Password (ConvertTo-SecureString e2e -AsPlainText -Force) | Out-Null
 Export-Certificate $cert -FilePath "$sim\cert.cer" | Import-Certificate -CertStoreLocation Cert:\LocalMachine\Root | Out-Null
@@ -45,7 +50,10 @@ $github = Start-Process node -ArgumentList "$repo\e2e\github.mjs", "$sim\cert.pf
 $proxy = Start-Process node -ArgumentList "$repo\e2e\proxy.mjs", "$sim\proxy.txt" -PassThru -NoNewWindow
 
 try {
-  & "$repo\install.ps1" -Exe "$repo\dep.exe" -NoTask
+  & "$repo\dep.exe" install
+  Check 'dep installs itself' (Get-Service dep).Status 'Running'
+  Stop-Service dep
+  Wait-For 'dep stops when asked' { -not (Get-Process dep -ErrorAction SilentlyContinue) }
   foreach ($s in @('github', 'e2e-token'), @('demo-db', 'postgres://p&w"<%x%'), @('account', 'Svc-9!demoPw')) { $s[1] | & $dep secret set $s[0] }
   Check 'secrets aren''t readable on disk' (Select-String -Path "$root\secrets\*" -Pattern 'postgres' -Quiet) ''
   foreach ($u in 'svc-demo', 'squatter') { New-LocalUser $u -Password (ConvertTo-SecureString 'Svc-9!demoPw' -AsPlainText -Force) | Out-Null }
@@ -60,13 +68,13 @@ try {
   Check 'the rest of the app is read-only' (Get-Page stray) 'true'
   Check 'nothing new' (Invoke-Dep poll demo) 0
   Check 'polling used the ETag' (Test-Path "$sim\not-modified.txt") 'True'
-  $env:HTTPS_PROXY = 'http://127.0.0.1:3199'
+  Set-Content "$root\dep.toml" 'proxy = "http://127.0.0.1:3199"'
   foreach ($mode in 'sick', 'crash', 'bad-migration') {
     Publish "0.2.$((++$n))" $mode
     Check "$mode is reported" (Invoke-Dep poll demo) 1
     Check "after $mode the old version is back" (Get-Page version) 0.1.0
   }
-  $env:HTTPS_PROXY = $null
+  Remove-Item "$root\dep.toml"
   Check 'requests and downloads used the proxy' ((Get-Content "$sim\proxy.txt" | Sort-Object -Unique) -join ',') 'assets.test:8443,localhost:8443'
 
   $open = { param($path) (Get-Acl $path).Access | Where-Object { $_.IdentityReference -notmatch 'Administrators$|SYSTEM$|dep-demo$' } }
@@ -81,7 +89,7 @@ try {
   Deploy 0.3.0
   Check 'the app uses its account' (Get-Page who) "$env:COMPUTERNAME\svc-demo"
   Check 'variables arrive under that account' (Get-Page secret) 'postgres://p&w"<%x%'
-  Check 'the service hides its settings' @((Get-Acl 'HKLM:\SYSTEM\CurrentControlSet\Services\dep-demo').Access | Where-Object { $_.IdentityReference -match 'Users$|Everyone' }).Count 0
+  Check 'the service hides its settings' @(& $open "$demo\service\dep-demo.json").Count 0
   Publish 0.3.1 crash
   Check 'a crash is noticed' (Invoke-Dep poll demo) 1
   Check 'the app comes back' (Get-Page version) 0.3.0
@@ -119,8 +127,7 @@ containers:
     variables: { PORT: "18082" }
     readinessProbe: { httpGet: { path: /, port: 18082 } }
 '@
-  node "$repo\pack\pack.mjs" tooled 1.0.0 out | Out-Host
-  Move-Item out\tooled-1.0.0-windows-x64.zip "$sim\tooled\"
+  Pack tooled 1.0.0 @('server.js', 'score.yaml')
   Remove-Item score.yaml
   Pop-Location
   Set-App tooled
@@ -139,20 +146,20 @@ containers:
   Check 'a secret in use stays' (Invoke-Dep secret remove github) 1
   Check 'a tool in use stays' (Invoke-Dep tool remove "node@$($tool.Name)") 1
 
-  Push-Location "$repo\e2e\nodeapp"
-  node "$repo\pack\pack.mjs" web 1.0.0 out | Out-Host
-  Move-Item out\web-1.0.0-windows-x64.zip "$sim\web\"
-  Pop-Location
-  Set-App web
-  & "$repo\install.ps1" -Exe "$repo\dep.exe" -PollSeconds 10
-  Wait-For 'the background task deploys a Node app' { Get-Page '' 18081 }
-  Check 'the Node app runs its own Node' (Get-Page '' 18081) 'C:\apps\web\deployments\1\node.exe'
-  Get-Process dep | Stop-Process -Force
-  Wait-For 'the agent comes back after a crash' { Get-Process dep -ErrorAction SilentlyContinue }
+  Check 'an app can be removed' (Invoke-Dep remove tooled --data) 0
+  Check 'its service is gone' @(Get-Service dep-tooled* -ErrorAction SilentlyContinue).Count 0
+  Check 'its folder is gone' (Test-Path C:\apps\tooled) 'False'
+
+  Publish 0.8.0
+  Set-Content "$root\dep.toml" 'poll_seconds = 10'
+  & "$root\bin\dep.exe" install
+  Wait-For 'the background service deploys' { (Get-Page version) -eq '0.8.0' }
+  Get-CimInstance Win32_Process -Filter "Name='dep.exe'" | Where-Object CommandLine -match ' host ' | ForEach-Object { Stop-Process $_.ProcessId -Force }
+  Wait-For 'the agent comes back after a crash' { (Get-Service dep).Status -eq 'Running' }
   Check 'the token went only to the API' (Get-Content "$sim\problems.txt" -ErrorAction SilentlyContinue) ''
   $null = Invoke-Dep status
   Write-Host 'all end-to-end checks passed'
 } finally {
-  Stop-ScheduledTask -TaskName dep -ErrorAction SilentlyContinue
+  Stop-Service dep -ErrorAction SilentlyContinue
   Stop-Process $github, $proxy -ErrorAction SilentlyContinue
 }

@@ -8,6 +8,9 @@ pub service Windows default Windows.PowerShell {
     fn unlink(path: str) fails { Error };
     fn encrypt(text: str) -> str fails { Error };
     fn decrypt(text: str) -> str fails { Error };
+    fn erase(path: str) fails { Error };
+    fn install(settings: str, bin: str) fails { Error };
+    fn forget(group: str) fails { Error };
     fn control(app: App, action: Service.Action, service: Service) fails { Error };
     fn status(app: App, service: Service) -> Service.Status fails { Error };
 }
@@ -23,6 +26,10 @@ pub struct Service {
     pub account: Option<str>
     pub password: Option<str>
     pub automatic: bool
+}
+
+pub fn App.unknown_service(a: App) -> Service {
+    Service { name: a.group(), program: "", arguments: "", folder: a.folder.clone(), logs: a.logs(), env: Map.new(), account: .None, password: .None, automatic: true }
 }
 
 @derive(std.Json, Eq, Copy)
@@ -49,16 +56,19 @@ pub fn App.control(a: App, action: Service.Action, s: Service) needs { Windows }
     Windows.control(a, action, Service { password: .None, ..s.clone() })?
 }
 
-pub fn App.apply(a: App, s: Service) needs { std.sys.Fs, Windows } fails { Error } {
-    Windows.control(a, .Apply, Service { password: a.reveal_option(s.password)?, ..s.clone() })?
-}
+pub fn App.apply(a: App, s: Service) needs { std.sys.Fs, Windows } fails { Error } { a.install(s, a.reveal_option(s.password)?)? }
 
 pub fn App.reapply(a: App, s: Service) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, Windows } fails { Error } {
-    let password = a.reveal_option(s.password) catch { e => {
+    a.install(s, a.reveal_option(s.password) catch { e => {
         a.say("${e.message()}; trying the password Windows has for ${s.name}")
         .None
-    } }
-    Windows.control(a, .Apply, Service { password, ..s.clone() })?
+    } })?
+}
+
+fn App.install(a: App, s: Service, password: Option<str>) needs { std.sys.Fs, Windows } fails { Error } {
+    make_folder(a.service_folder())?
+    save(under(a.service_folder(), "${s.name}.json"), Service { password: .None, ..s.clone() })?
+    Windows.control(a, .Apply, Service { password: password.clone(), ..s.clone() })?
 }
 
 pub fn App.check_service(a: App, s: Service) needs { std.sys.Fs, Windows } fails { Error } {

@@ -22,7 +22,7 @@ fn Session.releases(s: Session, config: Config) -> Vec<Release> needs { Machine 
 }
 
 pub fn App.github(a: App, config: Config) -> GitHub needs { std.sys.Fs, Windows } fails { Error } {
-    GitHub { host: config.host.clone(), repo: config.repo.clone(), token: a.reveal_option(config.token)? }
+    GitHub { host: config.host.clone(), repo: config.repo.clone(), token: a.reveal_option(config.token)?, proxy: a.reveal_option(Settings.load(a.home)?.proxy)? }
 }
 
 pub fn Session.poll(mut s: Session) -> Outcome needs { Machine } fails { Error } {

@@ -1,0 +1,23 @@
+namespace dep
+
+pub fn Session.remove(mut s: Session, with_data: bool) -> Outcome needs { Machine } fails { Error } {
+    let a = s.app.clone()
+    let service = if s.state.live is .Some(live) { a.record(live.id)?.service } else { a.unknown_service() }
+    for name in [a.group(), a.release_service()] {
+        for action in [Service.Action.Stop, .Remove] { a.control(action, Service { name: name.clone(), ..service.clone() })? }
+    }
+    s.state = State { next_id: s.state.next_id, volumes: s.state.volumes.clone() }
+    s.save()?
+    for id in 1..s.state.next_id { a.delete_deployment(id)? }
+    remove_folder(a.service_folder())?
+    if with_data {
+        for path in s.state.volumes { Windows.erase(path)? }
+        Windows.erase(a.folder)?
+        Windows.forget(a.group())?
+        remove_file(a.state_file())?
+    }
+    remove_file(a.releases_file())?
+    remove_file(a.config_file())?
+    a.say(if with_data { "removed, with its data" } else { "removed; its data is still in ${std.text.join(s.state.volumes, ", ")}" })
+    .Idle
+}

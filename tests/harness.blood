@@ -63,6 +63,12 @@ layer Windows.Fake(move sim: str): Windows needs { std.sys.Fs } {
     }
     fn grant(_path: str, _group: str) fails { Error } { strike(sim, "grant")? }
     fn share(_path: str) fails { Error } { strike(sim, "share")? }
+    fn erase(path: str) fails { Error } {
+        strike(sim, "erase")?
+        remove_folder(path)?
+    }
+    fn install(_settings: str, _bin: str) fails { Error } {}
+    fn forget(_group: str) fails { Error } { strike(sim, "forget")? }
     fn link(path: str, target: str) fails { Error } {
         strike(sim, "link")?
         std.sys.Fs.symlink(target, path) catch { e => fail Error.from_io(e) }
@@ -86,7 +92,7 @@ layer Windows.Fake(move sim: str): Windows needs { std.sys.Fs } {
             return
         }
         match action {
-            .Check => if !has("${app.home}/bin/nssm.exe") { fail .Server("nssm.exe is missing") }
+            .Check => if !has("${app.home}/bin/dep.exe") { fail .Server("dep.exe is missing") }
             .Apply => {
                 if text(state) == "running" { fail .Server("${s.name} was changed while it ran") }
                 let next = s.clone()
@@ -155,7 +161,8 @@ fn publish(sim: str, words: Vec<str>) needs { std.sys.Fs } fails { Error } {
     let command = if words.contains("@node") { "[node, server.js]" } else { "[./billing.exe]" }
     let recipe = if words.contains("@no-migration") { RECIPE.replace(", annotations: {dep/release-command: './migrate.exe up'}", "") } else { RECIPE }
     bundle.put("score.yaml", recipe.replace("[./billing.exe]", command).replace("migrate.exe up'", if words.contains("@node") { "migrate.exe up', dep/tools: node@22" } else { "migrate.exe up'" }), .Deflated) catch { e => fail .Server("can't build the zip: $e") }
-    for exe in ["billing.exe", "migrate.exe"] { bundle.put(exe, version, .Deflated) catch { e => fail .Server("can't build the zip: $e") } }
+    let programs: Vec<str> = if words.contains("@no-program") { ["migrate.exe"] } else { ["billing.exe", "migrate.exe"] }
+    for exe in programs { bundle.put(exe, version, .Deflated) catch { e => fail .Server("can't build the zip: $e") } }
     bundle.put("http-status", words[2], .Stored) catch { e => fail .Server("can't build the zip: $e") }
     for i in 3..words.len() { bundle.put(words[i], "from the zip", .Stored) catch { e => fail .Server("can't build the zip: $e") } }
     let bytes = zip.Archive.to_bytes(bundle)
@@ -188,6 +195,7 @@ fn step(root: str, a: App, line: str) -> (str, str) needs { Machine, Mise } fail
         "no" => return (if has(path) { "$arg exists" } else { "" }, ""),
         "lacks" => return (if text(path).contains(w[2]) { "$arg holds ${w[2]}" } else { "" }, ""),
         "holds" => return (if text(path).contains(w[2]) { "yes" } else { "$arg lacks ${w[2]}" }, "yes"),
+        "check" => return (try { check_file(path)?; "fine" } catch { e => e.message() }, cut.after),
         "app" => return (if text("$root/sim/dep-billing.state") == "running" { text("${text("$root/sim/serving")}/billing.exe") } else { "nothing" }, arg),
         "secret" => return (try { match w[1] {
             "set" => { set_secret("$root/home", w[2], w[3])?; "" }
@@ -199,13 +207,14 @@ fn step(root: str, a: App, line: str) -> (str, str) needs { Machine, Mise } fail
             "install" => install_tool("$root/home", w[2], "$root/sim")?.label()
             _ => { remove_tool("$root/home", w[2])?; "removed" }
         } } catch { e => "error: ${e.message()}" }, cut.after),
-        "poll" | "deploy" | "rollback" | "unpin" | "import" => return (outcome(try {
+        "poll" | "deploy" | "rollback" | "unpin" | "import" | "remove-app" => return (outcome(try {
             let s = Session.open(a)?
             match w[0] {
                 "poll" => s.poll()?
                 "deploy" => s.deploy_version(named)?
                 "rollback" => s.rollback(named)?
                 "unpin" => s.unpin()?
+                "remove-app" => s.remove(arg == "--data")?
                 _ => s.import_volume("uploads", path)?
             }
         }), cut.after)
@@ -224,7 +233,7 @@ fn play(script: str) -> bool needs { std.sys.Host } {
             let a = App { name: "billing", home: "$root/home", folder: "$root/apps/billing" }
             for d in ["home/logs", "home/state", "sim"] { make_folder("$root/$d")? }
             put(a.config_file(), CONFIG)?
-            put("$root/home/bin/nssm.exe", "nssm")?
+            put("$root/home/bin/dep.exe", "dep")?
             put("$root/home/secrets/billing-db", "sealed:postgres://p&w")?
             for line in script.lines() {
                 if line.trim().is_empty() { continue }

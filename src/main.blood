@@ -1,18 +1,13 @@
 namespace dep
 
-const VERSION: str = "0.6.0"
+const VERSION: str = "0.7.0"
 const LOG_LINES: u64 = 50
 
 @derive(cli.Command)
 @cli.Command(name: "dep", about: "Deploys tagged GitHub releases to this Windows server.")
 pub enum Command {
-    @cli.Command(help: "Create and lock down dep's folders")
-    Init
-    @cli.Command(help: "Poll every app until stopped")
-    Run {
-        @cli.Command(positional: true, default: "60", help: "Seconds between polls")
-        seconds: u64
-    }
+    @cli.Command(help: "Install or upgrade dep on this server, and start polling")
+    Install
     @cli.Command(help: "Poll once")
     Poll {
         @cli.Command(positional: true, help: "Defaults to every app")
@@ -53,8 +48,22 @@ pub enum Command {
     Tool { action: ToolCommand }
     @cli.Command(help: "Manage the folders that outlive a deployment")
     Volume { action: VolumeCommand }
-    @cli.Command(help: "Validate a score.yaml, or an app's settings in a .toml")
+    @cli.Command(help: "Stop managing an app and delete its service, deployments and settings")
+    Remove {
+        @cli.Command(positional: true)
+        app: str
+        @cli.Command(help: "Also delete its volumes and logs, for good")
+        data: bool
+    }
+    @cli.Command(help: "Validate a release zip, a score.yaml or a .toml")
     Check {
+        @cli.Command(positional: true)
+        file: str
+    }
+    @cli.Command(help: "Poll every app until stopped; the service dep does this")
+    Run
+    @cli.Command(help: "Host a service; only Windows starts this")
+    Host {
         @cli.Command(positional: true)
         file: str
     }
@@ -112,20 +121,23 @@ pub enum SecretCommand {
 
 pub fn main() -> u8 needs { Machine, Mise } {
     let command = cli.try_parse_env_as<Command>("dep", VERSION) catch { usage => return cli.report(move usage) }
-    execute(command) catch { e => {
-        std.sys.Stdio.eprintln("dep: ${e.message()}")
-        1
-    } }
+    provide { HostSys } {
+        execute(command) catch { e => {
+            std.sys.Stdio.eprintln("dep: ${e.message()}")
+            1
+        } }
+    }
 }
 
 fn print(text: str) needs { std.sys.Stdio } fails { Error } {
     std.sys.Stdio.write_out(text) catch { e => fail Error.from_io(e) }
 }
 
-fn execute(command: Command) -> u8 needs { Machine, Mise } fails { Error } {
+fn execute(command: Command) -> u8 needs { Machine, Mise, HostSys } fails { Error } {
     match command {
-        .Init => { init()?; 0 }
-        .Run { seconds } => { run(seconds)?; 0 }
+        .Install => { install()?; 0 }
+        .Run => { run(); 0 }
+        .Remove { app, data } => { let a = App.find(app)?; exit_code(a, try locked<Error>(a) { mut s => s.remove(data)? }) }
         .Poll { app } => {
             let code: u8 = 0
             for a in selected(app)? { code = std.num.max(code, exit_code(a, try locked<Error>(a) { mut s => s.poll()? })) }
@@ -151,11 +163,11 @@ fn execute(command: Command) -> u8 needs { Machine, Mise } fails { Error } {
             print("${std.text.join(lines.slice(from, lines.len()), "\n")}\n")?
             0
         }
+        .Host { file } => { load<Service>(file)?.host()?; 0 }
         .Tool { action } => { run_tool(action)?; 0 }
         .Secret { action } => { run_secret(action)?; 0 }
         .Check { file } => {
-            let text = read_file(file)?
-            try { if file.ends_with(".toml") { let _ = Config.parse(text)? } else { let _ = Recipe.parse(text)? } } catch { e => fail .Server("$file: ${e.message()}") }
+            check_file(file) catch { e => fail .Server("$file: ${e.message()}") }
             print("$file is valid\n")?
             0
         }
@@ -178,10 +190,28 @@ fn run_tool(action: ToolCommand) needs { Machine, Mise } fails { Error } {
     }
 }
 
-fn init() needs { Machine } fails { Error } {
+pub fn check_file(file: str) needs { std.sys.Fs } fails { Error } {
+    if file.ends_with(".zip") { return check_zip(file)? }
+    let text = read_file(file)?
+    if file.ends_with("dep.toml") { let _ = Settings.parse(text)? }
+    else if file.ends_with(".toml") { let _ = Config.parse(text)? }
+    else { let _ = Recipe.parse(text)? }
+}
+
+fn install() needs { Machine } fails { Error } {
     Windows.secure(home(), .None)?
-    for folder in ["apps", "bin", "logs", "secrets", "state"] { make_folder(under(home(), folder))? }
+    for folder in ["apps", "bin", "logs", "secrets", "service", "state"] { make_folder(under(home(), folder))? }
     if !exists(apps_folder())? { Windows.secure(apps_folder(), .None)? }
+    let _ = Settings.load(home())?
+    let folder = under(home(), "service")
+    let bin = under(home(), "bin")
+    let file = under(folder, "dep.json")
+    save(file, Service {
+        name: "dep", program: under(bin, "dep.exe"), arguments: "run", folder: home(), logs: folder
+        env: Map.new(), account: .None, password: .None, automatic: true
+    })?
+    Windows.install(file, bin)?
+    print("dep $VERSION is installed in ${home()} and polling. Add an app with ${under(home(), "apps")}\n")?
 }
 
 fn run_secret(action: SecretCommand) needs { Machine } fails { Error } {
@@ -250,11 +280,15 @@ pub fn backoff_seconds(failures: u64) -> u64 {
     if failures == 0 { 0 } else { 60 * std.num.min(15, 1 << std.num.min(failures - 1, 4)) }
 }
 
-fn run(seconds: u64) needs { Machine } fails { Error } {
-    if seconds < 10 || seconds > ONE_DAY { fail .Server("the interval must be 10 to $ONE_DAY seconds") }
-    let _ = (try print("dep $VERSION polling every $seconds seconds\n")).ok()
+fn run() needs { Machine } {
+    let _ = (try print("dep $VERSION is polling\n")).ok()
+    let settings = Settings {}
     let backoffs: Map<str, Backoff> = Map.new()
     while true {
+        settings = Settings.load(home()) catch { e => {
+            std.sys.Stdio.eprintln("dep: ${e.message()}")
+            settings.clone()
+        } }
         let apps = App.all() catch { e => {
             std.sys.Stdio.eprintln("dep: ${e.message()}")
             []
@@ -267,7 +301,7 @@ fn run(seconds: u64) needs { Machine } fails { Error } {
             let pause = if code != 0 && a.is_mid_operation() { 10 } else { backoff_seconds(failures) }
             backoffs.insert(a.name.clone(), Backoff { failures, until: std.sys.Clock.now() + pause * NANOSECONDS })
         }
-        std.sys.Clock.sleep(std.time.seconds(seconds.to_i64()))
+        std.sys.Clock.sleep(std.time.seconds(settings.poll_seconds.to_i64()))
     }
 }
 

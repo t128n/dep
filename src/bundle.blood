@@ -4,18 +4,40 @@ const GIB: u64 = 1_073_741_824
 const FILE_TYPE: u32 = 0o170000
 const SYMBOLIC_LINK: u32 = 0o120000
 
+fn limits() -> zip.Options {
+    zip.Options { max_entries: 500_000, max_archive_bytes: GIB, max_entry_bytes: GIB, max_inflated_bytes: 4 * GIB, max_inflate_bytes: GIB }
+}
+
+fn open_zip(path: str) -> zip.Archive needs { std.sys.Fs } fails { Error } {
+    let raw = std.sys.Fs.read(path) catch { e => fail Error.from_io(e) }
+    zip.Archive.from_bytes_with(raw, limits()) catch { e => fail .Release("can't read the zip: $e") }
+}
+
 pub fn unzip(archive: str, dest: str) needs { std.sys.Fs } fails { Error } {
-    let raw = std.sys.Fs.read(archive) catch { e => fail Error.from_io(e) }
-    let options = zip.Options {
-        max_entries: 500_000, max_archive_bytes: GIB, max_entry_bytes: GIB, max_inflated_bytes: 4 * GIB, max_inflate_bytes: GIB
-    }
-    let opened = zip.Archive.from_bytes_with(raw, options) catch { e => fail .Release("can't read the zip: $e") }
+    let opened = open_zip(archive)?
     let files = layout(opened)?
     make_folder(dest)?
     for (i, path) in files.entries() {
-        let bytes = opened.bytes_at(i, options) catch { e => fail .Release("can't unpack $path: $e") }
+        let bytes = opened.bytes_at(i, limits()) catch { e => fail .Release("can't unpack $path: $e") }
         make_folder(above(under(dest, path)))?
         std.sys.Fs.write(under(dest, path), bytes) catch { e => fail Error.from_io(e) }
+    }
+}
+
+pub fn check_zip(path: str) needs { std.sys.Fs } fails { Error } {
+    let opened = open_zip(path)?
+    let files = layout(opened)?
+    let recipe: Option<Recipe> = .None
+    for (i, file) in files.entries() {
+        let bytes = opened.bytes_at(i, limits()) catch { e => fail .Release("can't unpack $file: $e") }
+        if file != "score.yaml" { continue }
+        recipe = .Some(Recipe.parse(std.text.from_utf8(bytes) catch { std.Malformed { .. } => fail .Release("score.yaml isn't UTF-8 text") })?)
+    }
+    let r = recipe ?? fail .Release("the zip has no score.yaml")
+    for command in [r.command, r.release_command] {
+        if command.is_empty() || !is_path(command[0]) { continue }
+        let program = std.text.lower(program_path(command[0])?)
+        if !(files.values().any { file => std.text.lower(file) == program }) { fail .Release("the command `${command[0]}` isn't in the zip") }
     }
 }
 

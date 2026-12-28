@@ -6,7 +6,7 @@ pub service Network default Network.Curl {
     fn probe(health: Health) -> Option<u64>;
 }
 
-pub struct Request { pub url: str, pub accept: str, pub token: Option<str> = .None, pub etag: Option<str> = .None }
+pub struct Request { pub url: str, pub accept: str, pub token: Option<str> = .None, pub proxy: Option<str> = .None, pub etag: Option<str> = .None }
 
 pub struct Reply {
     pub status: u64
@@ -38,26 +38,27 @@ fn curl(args: Vec<str>, input: str, timeout_seconds: u64) -> str needs { std.sys
     run_program(program, all, input, timeout_seconds + 30)?
 }
 
-fn has_proxy() -> bool needs { std.sys.Env } {
-    ["HTTPS_PROXY", "ALL_PROXY"].any { name => !(std.sys.Env.var(name) ?? "").is_empty() }
-}
-
 fn curl_https(r: Request, options: Vec<str>, timeout_seconds: u64) -> str needs { std.sys.Process, std.sys.Env } fails { Error } {
     if !r.url.starts_with("https://") || has_any(r.url, "") { fail .Server("refusing a URL that isn't https") }
-    let headers = "Accept: ${r.accept}\nX-GitHub-Api-Version: 2022-11-28\n"
-    if r.etag is .Some(etag) { headers.push("If-None-Match: $etag\n") }
-    if r.token is .Some(token) {
-        if has_any(token, "") { fail .Server("the token holds control characters") }
-        headers.push("Authorization: Bearer $token\n")
-    }
+    let headers: Vec<str> = ["Accept: ${r.accept}", "X-GitHub-Api-Version: 2022-11-28"]
+    if r.etag is .Some(etag) { headers.push("If-None-Match: $etag") }
+    if r.token is .Some(token) { headers.push("Authorization: Bearer $token") }
+    let config = setting("proxy", r.proxy ?? "")?
+    for header in headers { config.push(setting("header", header)?) }
     let args: Vec<str> = [
         "--proto", "=https", "--proto-redir", "=https", "--connect-timeout", "20", "--globoff", "--user-agent", "dep"
-        "--header", "@-", "--url", r.url.clone()
+        "--config", "-", "--url", r.url.clone()
     ]
     for option in options { args.push(option.clone()) }
     // https://curl.se/docs/manpage.html#--ssl-revoke-best-effort
-    if std.sys.host_is_windows() && has_proxy() { args.push("--ssl-revoke-best-effort") }
-    curl(args, headers, timeout_seconds)?
+    if std.sys.host_is_windows() && r.proxy.is_some() { args.push("--ssl-revoke-best-effort") }
+    curl(args, config, timeout_seconds)?
+}
+
+fn setting(name: str, value: str) -> str fails { Error } {
+    if !value.is_empty() && has_any(value, "") { fail .Server("the $name for GitHub holds control characters") }
+    let escaped = value.replace("\\", "\\\\").replace("\"", "\\\"")
+    "$name = \"$escaped\"\n"
 }
 
 fn parse_number(text: str) -> Option<u64> { (try std.num.parse_u64(text.trim())).ok() }

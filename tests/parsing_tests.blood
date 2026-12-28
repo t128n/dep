@@ -1,6 +1,7 @@
 namespace dep
 
 fn config_problem(text: str) -> str { try { let _ = Config.parse(text)?; "fine" } catch { e => e.message() } }
+fn settings_problem(text: str) -> str { try { let _ = Settings.parse(text)?; "fine" } catch { e => e.message() } }
 fn recipe_problem(text: str) -> str { try { let _ = Recipe.parse(text)?; "fine" } catch { e => e.message() } }
 
 const REPO: str = "repo = 'acme/billing'\nasset = 'billing_{version}.zip'\n"
@@ -125,4 +126,17 @@ test "tools in a recipe" {
         ("node@", "`node@` isn't a tool like node@22")
         ("22", "the annotation dep/tools must be text; put it in quotes")
     ] { assert recipe_problem(with_tools.replace("TOOLS", tools)) == want }
+}
+
+test "dep's own settings are strict, and a missing file means the defaults" {
+    assert settings_problem("") == "fine"
+    assert settings_problem("proxy = 'http://proxy:8080'\npoll_seconds = 10") == "fine"
+    assert settings_problem("poll_seconds = 9") == "`poll_seconds` must be 10 to 86400"
+    assert settings_problem("pol_seconds = 60") == "`pol_seconds` isn't a setting dep knows"
+}
+
+test "curl's settings are quoted, and control characters are refused" {
+    assert setting("header", "If-None-Match: \"a\\b\"")? == "header = \"If-None-Match: \\\"a\\\\b\\\"\"\n"
+    assert setting("proxy", "")? == "proxy = \"\"\n"
+    assert (try setting("header", "x\nproxy = evil")).is_err()
 }

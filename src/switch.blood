@@ -117,11 +117,13 @@ pub fn Session.prune(mut s: Session, keep: u64) needs { Machine } fails { Error 
 }
 
 fn App.discard(a: App, id: u64) needs { Machine } {
-    try {
-        let record = a.record_file(id)
-        if exists(record)? { for link in a.record(id)?.links { Windows.unlink(under(a.deployment_folder(id), link))? } }
-        remove_folder(a.deployment_folder(id))?
-        remove_file("${a.deployment_folder(id)}.zip")?
-        remove_file(record)?
-    } catch { e => a.say("can't remove deployment $id yet: ${e.message()}") }
+    a.delete_deployment(id) catch { e => a.say("can't remove deployment $id yet: ${e.message()}") }
+}
+
+pub fn App.delete_deployment(a: App, id: u64) needs { std.sys.Fs, Windows } fails { Error } {
+    let record = a.record_file(id)
+    if exists(record)? { for link in a.record(id)?.links { Windows.unlink(under(a.deployment_folder(id), link))? } }
+    remove_folder(a.deployment_folder(id))?
+    remove_file("${a.deployment_folder(id)}.zip")?
+    remove_file(record)?
 }
