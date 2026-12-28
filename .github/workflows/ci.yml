@@ -23,6 +23,7 @@ jobs:
           curl -fsSLo install.sh "https://raw.githubusercontent.com/anomalyco/blood/v$BLOOD_VERSION/tools/install/install.sh"
           sh install.sh --version "$BLOOD_VERSION"
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - run: blood pkg fetch
       - run: blood check --all-errors
       - run: blood lint src tests
       - run: node tools/comments.mjs
@@ -64,6 +65,7 @@ jobs:
           "$env:RUNNER_TEMP\blood\bin" >> $env:GITHUB_PATH
           "C:\Program Files\LLVM\bin" >> $env:GITHUB_PATH
       - run: blood --version; clang --version; curl.exe --version
+      - run: blood pkg fetch
       - run: blood build dep.main -o dep.exe
       - run: ./dep.exe --version
       - name: End-to-end test
