@@ -10,6 +10,7 @@ concurrency:
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 env:
   BLOOD_VERSION: "0.0.22"
+  BLOOD_TEST_TIMEOUT_MS: "120000"
   REL_TOOL_VERSION: "0.2.1"
   REL_TOOL_SHA256: "c209eb7bdf4ee24c414df66115e5b1392a9ed86df389c7649bd035982ae7b799"
 jobs:
@@ -23,6 +24,7 @@ jobs:
           curl -fsSLo install.sh "https://raw.githubusercontent.com/anomalyco/blood/v$BLOOD_VERSION/tools/install/install.sh"
           sh install.sh --version "$BLOOD_VERSION"
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - run: blood pkg fetch
       - run: blood check --all-errors
       - run: blood lint src tests
       - run: node tools/comments.mjs
@@ -40,7 +42,7 @@ jobs:
           sh install.sh --version "$BLOOD_VERSION"
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
       - run: blood pkg fetch
-      - run: blood test -k "a second crash" --seeds 0:40
+      - run: blood test -k "a second crash" --seeds 0:80
   website:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -64,6 +66,7 @@ jobs:
           "$env:RUNNER_TEMP\blood\bin" >> $env:GITHUB_PATH
           "C:\Program Files\LLVM\bin" >> $env:GITHUB_PATH
       - run: blood --version; clang --version; curl.exe --version
+      - run: blood pkg fetch
       - run: blood build dep.main -o dep.exe
       - run: ./dep.exe --version
       - name: End-to-end test

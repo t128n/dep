@@ -2,7 +2,7 @@
 
 dep keeps apps on a Windows server at their newest GitHub release. The server polls for releases, runs each app as a Windows service, and brings the old version back when a new one fails.
 
-> **Not yet proven on Windows Server 2022.** The end-to-end test in `e2e/run.ps1` hasn't run yet. Don't deploy real apps until the `windows` CI job is green.
+> **Early version.** Every change is tested on Windows Server 2022, but dep hasn't run real apps for long yet. Try it with an unimportant one first.
 
 ```powershell
 .\dep.exe install          # once per server
@@ -25,7 +25,7 @@ blood check --all-errors && blood lint src tests && blood test
 node tools/comments.mjs
 node --test tools/comments.test.mjs
 blood test -k explore --seeds 0:1000          # random deployments, crashes and rollbacks
-blood test -k "a second crash" --seeds 0:40   # every pair of crashes, about 10 minutes
+blood test -k "a second crash" --seeds 0:80   # every pair of crashes, about 10 minutes
 ```
 
 A comment is only allowed on a line with a URL. [How dep works](docs/design.md) holds the reasons that code can't show, what the tests prove, and where a new feature belongs.

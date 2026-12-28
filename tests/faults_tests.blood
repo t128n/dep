@@ -122,17 +122,13 @@ test "the real code only reaches states that the model has, whichever operation 
 test "a second crash while recovering is no worse, wherever both hit" (seed: u64) {
     provide { std.sys.Host } {
         let known = known_states()
-        let count: u64 = 0
         for scene in scenes() {
-            for is_power_cut in [false, true] {
-                for then_at in 1..200 {
-                    let (problem, fired, fired_again) = try_faults(scene, Faults { kind: "cut", at: seed + 1, is_power_cut, then_at }, known)
-                    assert problem.is_empty()
-                    if !fired || !fired_again { break }
-                    count += 1
-                }
+            for then_at in 1..200 {
+                let faults = Faults { kind: "cut", at: seed / 2 + 1, is_power_cut: seed % 2 == 1, then_at }
+                let (problem, fired, fired_again) = try_faults(scene, faults, known)
+                assert problem.is_empty()
+                if !fired || !fired_again { break }
             }
         }
-        std.sys.Stdio.eprintln("pairs with the first crash at ${seed + 1}: $count")
     }
 }

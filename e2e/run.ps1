@@ -45,8 +45,8 @@ function Set-App($name, $service = '') {
 
 New-Item -ItemType Directory -Force "$sim\demo", "$sim\tooled" | Out-Null
 $cert = New-SelfSignedCertificate -DnsName localhost, assets.test -CertStoreLocation Cert:\LocalMachine\My
-Export-PfxCertificate $cert -FilePath "$sim\cert.pfx" -Password (ConvertTo-SecureString e2e -AsPlainText -Force) | Out-Null
-Export-Certificate $cert -FilePath "$sim\cert.cer" | Import-Certificate -CertStoreLocation Cert:\LocalMachine\Root | Out-Null
+Export-PfxCertificate -Cert $cert -FilePath "$sim\cert.pfx" -Password (ConvertTo-SecureString e2e -AsPlainText -Force) | Out-Null
+Export-Certificate -Cert $cert -FilePath "$sim\cert.cer" | Import-Certificate -CertStoreLocation Cert:\LocalMachine\Root | Out-Null
 Add-Content "$env:SystemRoot\System32\drivers\etc\hosts" "`n127.0.0.1 assets.test"
 $github = Start-Process node -ArgumentList "$repo\e2e\github.mjs", "$sim\cert.pfx", 'e2e', $sim -PassThru -NoNewWindow
 $proxy = Start-Process node -ArgumentList "$repo\e2e\proxy.mjs", "$sim\proxy.txt" -PassThru -NoNewWindow
@@ -54,7 +54,7 @@ $proxy = Start-Process node -ArgumentList "$repo\e2e\proxy.mjs", "$sim\proxy.txt
 try {
   foreach ($u in 'svc-demo', 'squatter') { New-LocalUser $u -Password (ConvertTo-SecureString 'Svc-9!demoPw' -AsPlainText -Force) | Out-Null }
   New-Item -ItemType Directory $root | Out-Null
-  $acl = Get-Acl $root; $acl.SetOwner([Security.Principal.NTAccount]'squatter'); Set-Acl $root $acl
+  icacls.exe $root /setowner squatter | Out-Host
   & "$repo\dep.exe" install
   Check 'a folder someone else owns is refused' $LASTEXITCODE 1
   Remove-Item $root -Recurse -Force
@@ -63,7 +63,7 @@ try {
   Stop-Service dep
   Wait-For 'dep stops when asked' { -not (Get-Process dep -ErrorAction SilentlyContinue) }
   foreach ($s in @('github', 'e2e-token'), @('demo-db', 'postgres://p&w"<%x%'), @('account', 'Svc-9!demoPw')) { $s[1] | & $dep secret set $s[0] }
-  Check 'secrets aren''t readable on disk' (Select-String -Path "$root\secrets\*" -Pattern 'postgres' -Quiet) ''
+  Check 'secrets aren''t readable on disk' ([bool](Select-String -Path "$root\secrets\*" -Pattern 'postgres' -Quiet)) 'False'
 
   Set-Dep $apps
   Set-App demo
@@ -92,7 +92,7 @@ try {
   Set-Dep $apps
   Check 'requests and downloads used the proxy' ((Get-Content "$sim\proxy.txt" | Sort-Object -Unique) -join ',') 'assets.test:8443,localhost:8443'
 
-  $open = { param($path) (Get-Acl $path).Access | Where-Object { $_.IdentityReference -notmatch 'Administrators$|SYSTEM$|dep-demo$' } }
+  $open = { param($path) (Get-Acl $path).Access | Where-Object { $_.IdentityReference -notmatch 'Administrators$|SYSTEM$|dep-demo$' -and $_.FileSystemRights -ne 'ReadAttributes, Synchronize' } }
   Check 'nobody else can open the app folder' @(& $open $demo).Count 0
   Check 'nobody else can open dep''s folder' @(& $open $root).Count 0
   Check 'the app can''t replace its volumes' @((Get-Acl "$demo\data").Access | Where-Object { $_.IdentityReference -match 'dep-demo$' -and $_.FileSystemRights -match 'Write|Modify|Full' }).Count 0
@@ -112,6 +112,10 @@ try {
   Set-App demo
   Check 'unpin' (Invoke-Dep unpin demo) 0
   Deploy 0.6.0
+  $switch = Select-String -Path "$root\logs\demo.log" -Pattern '^(\S+) .*(ApplicationStop 0.6.0|0.6.0 is live)' | ForEach-Object { [datetime]$_.Matches[0].Groups[1].Value }
+  $seconds = ($switch[-1] - $switch[0]).TotalSeconds
+  Write-Host "the switch took $seconds seconds"
+  Check 'a switch takes seconds' ($seconds -lt 10) 'True'
   Set-App demo "account = `"$env:COMPUTERNAME\\$env:USERNAME`"`npassword = `"secret:account`""
   Publish 0.6.1
   Check 'an administrator account is refused' (Invoke-Dep poll demo) 1

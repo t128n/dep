@@ -5,8 +5,8 @@ description: dep keeps apps on a Windows server at their newest GitHub release.
 
 dep keeps apps on a Windows server at their newest GitHub release. It polls for releases, runs each app as a Windows service, and brings the old version back when a new one fails.
 
-:::caution[Not yet proven on real Windows]
-dep's end-to-end test hasn't run on Windows Server 2022 yet. Don't deploy real apps with it until it has.
+:::note[Early version]
+Every change to dep is tested on Windows Server 2022, but it hasn't run real apps for long yet. Try it with an unimportant one first.
 :::
 
 You install one file, `dep.exe`. There's no agent to pair, no port to open and no service wrapper to download.
