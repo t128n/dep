@@ -47,10 +47,12 @@ It locks down `C:\ProgramData\dep`, copies itself there, and starts polling now 
 dep's own settings are optional, in `C:\ProgramData\dep\dep.toml`. A change takes effect at the next poll.
 
 ```toml
+apps_folder = "D:\\apps"               # default "C:\\apps"; set it before the first deployment
 proxy = "http://proxy.acme.com:8080"   # or "secret:proxy", if it holds a password
 poll_seconds = 60
 ```
 
+- `apps_folder` holds deployments, logs and volumes. dep refuses to work on an app that it deployed somewhere else. dep's own folder is always `C:\ProgramData\dep`.
 - dep ignores `HTTPS_PROXY`, so it behaves the same in your window and in the background.
 - The proxy must allow `api.github.com` and `release-assets.githubusercontent.com`. For a tenant, allow `api.<tenant>.ghe.com` and the host its release downloads redirect to.
 - If the proxy inspects HTTPS, its root certificate must be in Windows' machine store.

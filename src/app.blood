@@ -2,23 +2,33 @@ namespace dep
 
 pub struct App { pub name: str, pub home: str, pub folder: str }
 
-pub fn home() -> str needs { std.sys.Env } { std.sys.Env.var("DEP_HOME") ?? "C:\\ProgramData\\dep" }
-pub fn apps_folder() -> str needs { std.sys.Env } { std.sys.Env.var("DEP_APPS") ?? "C:\\apps" }
+pub fn home() -> str needs { Windows } { Windows.home() }
 
-pub fn App.find(name: str) -> App needs { std.sys.Env, std.sys.Fs } fails { Error } {
-    let app = App { name: name.clone(), home: home(), folder: under(apps_folder(), name) }
+pub fn App.find(name: str) -> App needs { std.sys.Fs, Windows } fails { Error } {
+    let home = home()
+    let app = App { name: name.clone(), home: home.clone(), folder: under(Settings.load(home)?.apps_folder, name) }
     if !is_valid_name(name) || !exists(app.config_file())? { fail .Server("there's no app `$name`; add ${app.config_file()}") }
     app
 }
 
-pub fn App.all() -> Vec<App> needs { std.sys.Env, std.sys.Fs } fails { Error } {
+pub fn App.all() -> Vec<App> needs { std.sys.Fs, Windows } fails { Error } {
+    let home = home()
+    let apps_folder = Settings.load(home)?.apps_folder
     let names: Vec<str> = []
-    for entry in list(under(home(), "apps"))? {
+    for entry in list(under(home, "apps"))? {
         let name = std.text.strip_suffix(entry.name, ".toml") catch { NotFound {} => continue }
         if is_valid_name(name) { names.push(name) }
     }
     names.sort()
-    [App { name: name.clone(), home: home(), folder: under(apps_folder(), name) } for name in names]
+    [App { name: name.clone(), home: home.clone(), folder: under(apps_folder, name) } for name in names]
+}
+
+pub fn App.state(a: App) -> State needs { std.sys.Fs } fails { Error } {
+    let state = State.load(a.state_file())?
+    let folder = state.folder ?? a.folder.clone()
+    if folder != a.folder { fail .Server("${a.name} is in $folder; `apps_folder` can't change while dep has apps") }
+    state.folder = .Some(folder)
+    state
 }
 
 pub fn App.config_file(a: App) -> str { under(a.home, "apps/${a.name}.toml") }

@@ -145,13 +145,13 @@ pub fn program_folders(tools: Vec<Tool>) -> Vec<str> {
     out
 }
 
-pub fn tool_users(label: str) -> Vec<str> needs { std.sys.Env, std.sys.Fs } fails { Error } {
+pub fn tool_users(label: str) -> Vec<str> needs { std.sys.Fs, Windows } fails { Error } {
     let out: Vec<str> = []
     for a in App.all()? { if (a.deployments_on_disk()?.any { d => d.tools.contains(label) }) { out.push(a.name.clone()) } }
     out
 }
 
-pub fn remove_tool(home: str, label: str) needs { std.sys.Env, std.sys.Fs } fails { Error } {
+pub fn remove_tool(home: str, label: str) needs { std.sys.Fs, Windows } fails { Error } {
     let tool = installed_tools(home)?.find { t => t.label() == label } ?? fail .Server("`$label` isn't installed; `dep tool list` shows what is")
     let users = tool_users(label)?
     if !users.is_empty() { fail .Server("$label is still used by a deployment of ${std.text.join(users, ", ")}") }

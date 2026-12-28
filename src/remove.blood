@@ -6,7 +6,7 @@ pub fn Session.remove(mut s: Session, with_data: bool) -> Outcome needs { Machin
     for name in [a.group(), a.release_service()] {
         for action in [Service.Action.Stop, .Remove] { a.control(action, Service { name: name.clone(), ..service.clone() })? }
     }
-    s.state = State { next_id: s.state.next_id, volumes: s.state.volumes.clone() }
+    s.state = State { next_id: s.state.next_id, volumes: s.state.volumes.clone(), folder: s.state.folder.clone() }
     s.save()?
     for id in 1..s.state.next_id { a.delete_deployment(id)? }
     remove_folder(a.service_folder())?

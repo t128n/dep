@@ -6,6 +6,7 @@ pub fn App.volume(a: App, config: Config, resource: str) -> str {
 }
 
 pub fn App.secure_folder(a: App) needs { std.sys.Fs, Windows } fails { Error } {
+    if !exists(above(a.folder))? { Windows.secure(above(a.folder), .None)? }
     Windows.secure(a.folder, .Some(a.group()))?
     make_folder(a.data())?
 }

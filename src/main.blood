@@ -201,7 +201,6 @@ pub fn check_file(file: str) needs { std.sys.Fs } fails { Error } {
 fn install() needs { Machine } fails { Error } {
     Windows.secure(home(), .None)?
     for folder in ["apps", "bin", "logs", "secrets", "service", "state"] { make_folder(under(home(), folder))? }
-    if !exists(apps_folder())? { Windows.secure(apps_folder(), .None)? }
     let _ = Settings.load(home())?
     let folder = under(home(), "service")
     let bin = under(home(), "bin")
@@ -233,7 +232,7 @@ fn read_stdin() -> str needs { std.sys.Stdio } fails { Error } {
     text.trim_matches("\u{feff}\r\n")
 }
 
-fn selected(name: Option<str>) -> Vec<App> needs { std.sys.Env, std.sys.Fs } fails { Error } {
+fn selected(name: Option<str>) -> Vec<App> needs { std.sys.Fs, Windows } fails { Error } {
     if name is .Some(n) { [App.find(n)?] } else { App.all()? }
 }
 
@@ -259,7 +258,7 @@ fn exit_code(a: App, result: Result<Outcome, Error>) -> u8 needs { Machine } {
 }
 
 fn App.describe(a: App) -> str needs { std.sys.Fs } fails { Error } {
-    let state = State.load(a.state_file())?
+    let state = a.state()?
     let out = "${a.name}: nothing live"
     if state.live is .Some(d) { out = "${a.name}: ${d.version} in ${a.deployment_folder(d.id)}, service ${a.record(d.id)?.service.name}" }
     if state.pinned is .Some(version) { out.push(", pinned to $version") }
@@ -306,6 +305,6 @@ fn run() needs { Machine } {
 }
 
 fn App.is_mid_operation(a: App) -> bool needs { std.sys.Fs } {
-    let state = (try State.load(a.state_file())).ok() ?? return false
+    let state = (try a.state()).ok() ?? return false
     state.in_progress.is_some()
 }

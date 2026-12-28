@@ -685,6 +685,25 @@ test "a liveness check is the app's choice, and never applies to its migration" 
         """) }
 }
 
+test "the apps folder can't move under a deployed app" {
+    provide { std.sys.Host } { assert play("""
+        write sim/apps-folder first
+        publish 0.1.0 200
+        poll => live 0.1.0
+        write sim/apps-folder second
+        publish 0.2.0 200
+        poll => error: billing is in first/billing; `apps_folder` can't change while dep has apps
+        rollback => error: billing is in first/billing
+        no second
+        write sim/apps-folder first
+        poll => live 0.2.0
+        remove-app --data => idle
+        config keep = 2
+        write sim/apps-folder second
+        poll => live 0.2.0
+        """) }
+}
+
 test "a zip can be checked before it's published" {
     provide { std.sys.Host } { assert play("""
         publish 0.1.0 200

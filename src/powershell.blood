@@ -11,6 +11,7 @@ struct Task {
 }
 
 pub layer Windows.PowerShell: Windows needs { std.sys.Process, std.sys.Env } {
+    fn home() -> str { "C:\\ProgramData\\dep" }
     fn secure(path: str, readers: Option<str>) fails { Error } {
         let _ = perform(Task { op: "secure", path: path.clone(), group: readers.clone() ?? "" })?
     }

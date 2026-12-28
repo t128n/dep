@@ -58,6 +58,7 @@ pub struct State {
     pub live: Option<Deployment.Ref> = .None
     pub history: Vec<Deployment.Ref> = []
     pub volumes: Vec<str> = []
+    pub folder: Option<str> = .None
     pub pinned: Option<str> = .None
     pub in_progress: Option<Operation> = .None
     pub rejected: Vec<Rejection> = []

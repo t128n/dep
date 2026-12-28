@@ -7,7 +7,7 @@ pub struct Session { pub app: App, pub state: State }
 pub enum Outcome { Idle, Live { version: str }, Failed { reason: str } }
 
 pub fn Session.open(app: App) -> Session needs { Machine } fails { Error } {
-    let s = Session { app: app.clone(), state: State.load(app.state_file())? }
+    let s = Session { app: app.clone(), state: app.state()? }
     if s.state.in_progress is .Some(op) {
         app.say("[${op.target.id}] undoing an interrupted run")
         s.undo()?

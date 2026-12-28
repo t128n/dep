@@ -57,6 +57,7 @@ fn is_foreign(sim: str, name: str) -> bool needs { std.sys.Fs } {
 }
 
 layer Windows.Fake(move sim: str): Windows needs { std.sys.Fs } {
+    fn home() -> str { under(above(sim), "home") }
     fn secure(path: str, _readers: Option<str>) fails { Error } {
         strike(sim, "secure")?
         make_folder(path)?
@@ -228,7 +229,7 @@ fn play(script: str) -> bool needs { std.sys.Host } {
         let t = std.r#test.TempDir.with_prefix("dep")?
         defer std.r#test.TempDir.close(move t)?
         let root = t.path().clone()
-        let env = std.sys.EnvMap.from([("DEP_HOME", "$root/home"), ("DEP_APPS", "$root/apps"), ("PATH", "/system")]) catch { std.Malformed { .. } => fail Error.Server("bad environment") }
+        let env = std.sys.EnvMap.from([("PATH", "/system")]) catch { std.Malformed { .. } => fail Error.Server("bad environment") }
         provide { std.sys.Env.Fixed(env), Network.Fake("$root/sim"), Windows.Fake("$root/sim"), Mise.Fake("$root/sim"), std.sys.Fs.Bad("$root/sim") } {
             let a = App { name: "billing", home: "$root/home", folder: "$root/apps/billing" }
             for d in ["home/logs", "home/state", "sim"] { make_folder("$root/$d")? }
@@ -237,7 +238,8 @@ fn play(script: str) -> bool needs { std.sys.Host } {
             put("$root/home/secrets/billing-db", "sealed:postgres://p&w")?
             for line in script.lines() {
                 if line.trim().is_empty() { continue }
-                let (got, want) = step(root, a, line.trim())?
+                let folder = if exists("$root/sim/apps-folder")? { read_file("$root/sim/apps-folder")? } else { "apps" }
+                let (got, want) = step(root, App { folder: "$root/${folder.trim()}/billing", ..a.clone() }, line.trim())?
                 let quiet = line.trim().starts_with("no ") || line.trim().starts_with("lacks ")
                 if !got.replace("$root/", "").starts_with(want) || (quiet && !got.is_empty()) { fail Error.Server("`${line.trim()}` got `$got`") }
             }

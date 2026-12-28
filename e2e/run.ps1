@@ -3,15 +3,17 @@ $repo = Split-Path $PSScriptRoot
 $sim = "$env:RUNNER_TEMP\sim"
 $root = "$env:ProgramData\dep"
 $dep = "$root\bin\dep.exe"
-$demo = 'C:\apps\demo'
+$apps = "$env:SystemDrive\e2e apps"
+$demo = "$apps\demo"
 $miseVersion = '2026.12.19'
 
 function Check($name, $got, $want) {
   if ("$got" -eq "$want") { return Write-Host "ok   $name" }
-  Get-Content "$root\logs\*.log", 'C:\apps\*\logs\*.log' -Tail 40 -ErrorAction SilentlyContinue | Write-Host
+  Get-Content "$root\logs\*.log", "$apps\*\logs\*.log" -Tail 40 -ErrorAction SilentlyContinue | Write-Host
   throw "$name`: got '$got', want '$want'"
 }
 function Get-Page($path, $port = 18080) { & curl.exe -q -s --max-time 5 "http://127.0.0.1:$port/$path" }
+function Set-Dep($folder, $more = '') { Set-Content "$root\dep.toml" "apps_folder = '$folder'`n$more" }
 function Invoke-Dep { & $dep @args | Out-Host; $LASTEXITCODE }
 function Wait-For($what, $test) {
   $deadline = (Get-Date).AddMinutes(3)
@@ -41,7 +43,7 @@ function Set-App($name, $service = '') {
   Set-Content "$root\apps\$name.toml" "host = `"localhost:8443`"`ntoken = `"secret:github`"`nrepo = `"acme/$name`"`nasset = `"$name-{version}-windows-x64.zip`"`nkeep = 2`nhealth_timeout = 15`n[resources.db]`nurl = `"secret:demo-db`"`n[service]`n$service"
 }
 
-New-Item -ItemType Directory -Force "$sim\demo", "$sim\tooled", "$sim\squat" | Out-Null
+New-Item -ItemType Directory -Force "$sim\demo", "$sim\tooled" | Out-Null
 $cert = New-SelfSignedCertificate -DnsName localhost, assets.test -CertStoreLocation Cert:\LocalMachine\My
 Export-PfxCertificate $cert -FilePath "$sim\cert.pfx" -Password (ConvertTo-SecureString e2e -AsPlainText -Force) | Out-Null
 Export-Certificate $cert -FilePath "$sim\cert.cer" | Import-Certificate -CertStoreLocation Cert:\LocalMachine\Root | Out-Null
@@ -50,14 +52,20 @@ $github = Start-Process node -ArgumentList "$repo\e2e\github.mjs", "$sim\cert.pf
 $proxy = Start-Process node -ArgumentList "$repo\e2e\proxy.mjs", "$sim\proxy.txt" -PassThru -NoNewWindow
 
 try {
+  foreach ($u in 'svc-demo', 'squatter') { New-LocalUser $u -Password (ConvertTo-SecureString 'Svc-9!demoPw' -AsPlainText -Force) | Out-Null }
+  New-Item -ItemType Directory $root | Out-Null
+  $acl = Get-Acl $root; $acl.SetOwner([Security.Principal.NTAccount]'squatter'); Set-Acl $root $acl
+  & "$repo\dep.exe" install
+  Check 'a folder someone else owns is refused' $LASTEXITCODE 1
+  Remove-Item $root -Recurse -Force
   & "$repo\dep.exe" install
   Check 'dep installs itself' (Get-Service dep).Status 'Running'
   Stop-Service dep
   Wait-For 'dep stops when asked' { -not (Get-Process dep -ErrorAction SilentlyContinue) }
   foreach ($s in @('github', 'e2e-token'), @('demo-db', 'postgres://p&w"<%x%'), @('account', 'Svc-9!demoPw')) { $s[1] | & $dep secret set $s[0] }
   Check 'secrets aren''t readable on disk' (Select-String -Path "$root\secrets\*" -Pattern 'postgres' -Quiet) ''
-  foreach ($u in 'svc-demo', 'squatter') { New-LocalUser $u -Password (ConvertTo-SecureString 'Svc-9!demoPw' -AsPlainText -Force) | Out-Null }
 
+  Set-Dep $apps
   Set-App demo
   Publish 0.0.1 sick
   Check 'a sick first release is reported' (Invoke-Dep poll demo) 1
@@ -73,22 +81,21 @@ try {
   taskkill.exe /F /PID (Get-Page pid) | Out-Host
   Wait-For 'a killed app is restarted' { Get-Page pid }
   Check 'polling used the ETag' (Test-Path "$sim\not-modified.txt") 'True'
-  Set-Content "$root\dep.toml" 'proxy = "http://127.0.0.1:3199"'
+  Set-Dep $apps 'proxy = "http://127.0.0.1:3199"'
   foreach ($mode in 'sick', 'crash', 'bad-migration') {
     Publish "0.2.$((++$n))" $mode
     Check "$mode is reported" (Invoke-Dep poll demo) 1
     Check "after $mode the old version is back" (Get-Page version) 0.1.0
   }
-  Remove-Item "$root\dep.toml"
+  Set-Dep C:\elsewhere
+  Check 'moving the apps folder is refused' (Invoke-Dep poll demo) 1
+  Set-Dep $apps
   Check 'requests and downloads used the proxy' ((Get-Content "$sim\proxy.txt" | Sort-Object -Unique) -join ',') 'assets.test:8443,localhost:8443'
 
   $open = { param($path) (Get-Acl $path).Access | Where-Object { $_.IdentityReference -notmatch 'Administrators$|SYSTEM$|dep-demo$' } }
   Check 'nobody else can open the app folder' @(& $open $demo).Count 0
   Check 'nobody else can open dep''s folder' @(& $open $root).Count 0
   Check 'the app can''t replace its volumes' @((Get-Acl "$demo\data").Access | Where-Object { $_.IdentityReference -match 'dep-demo$' -and $_.FileSystemRights -match 'Write|Modify|Full' }).Count 0
-  $acl = Get-Acl "$sim\squat"; $acl.SetOwner([Security.Principal.NTAccount]'squatter'); Set-Acl "$sim\squat" $acl
-  $env:DEP_HOME = "$sim\squat"; $code = Invoke-Dep init; $env:DEP_HOME = $null
-  Check 'a folder someone else owns is refused' $code 1
 
   Set-App demo "account = `".\\svc-demo`"`npassword = `"secret:account`""
   Deploy 0.3.0
@@ -153,10 +160,10 @@ containers:
 
   Check 'an app can be removed' (Invoke-Dep remove tooled --data) 0
   Check 'its service is gone' @(Get-Service dep-tooled* -ErrorAction SilentlyContinue).Count 0
-  Check 'its folder is gone' (Test-Path C:\apps\tooled) 'False'
+  Check 'its folder is gone' (Test-Path "$apps\tooled") 'False'
 
   Publish 0.8.0
-  Set-Content "$root\dep.toml" 'poll_seconds = 10'
+  Set-Dep $apps 'poll_seconds = 10'
   & "$root\bin\dep.exe" install
   Wait-For 'the background service deploys' { (Get-Page version) -eq '0.8.0' }
   Get-CimInstance Win32_Process -Filter "Name='dep.exe'" | Where-Object CommandLine -match ' host ' | ForEach-Object { Stop-Process $_.ProcessId -Force }
