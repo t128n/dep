@@ -39,3 +39,7 @@ cd website && npm ci && npm run dev
 ```
 
 GitHub Actions publishes it to GitHub Pages from `main`, once this repository is public.
+
+## License
+
+[MIT](LICENSE)
