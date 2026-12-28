@@ -20,7 +20,7 @@ fn a_command(mut r: u64, mut version: u64) -> str {
     }
 }
 
-fn broken(root: str, a: App, got: str, was_live: bool) -> str needs { Machine } fails { Error } {
+fn broken(root: str, a: App, was_live: bool) -> str needs { Machine } fails { Error } {
     let state = State.load(a.state_file())?
     let running = if text("$root/sim/dep-billing.state") == "running" { text("${text("$root/sim/serving")}/billing.exe") } else { "nothing" }
     if state.in_progress.is_some() { return "still mid-operation" }
@@ -47,10 +47,7 @@ test "explore" (seed: u64) {
             let found = ""
             provide { std.sys.Clock.Test, std.sys.Env.Fixed(env), std.sys.Stdio.Null, Network.Fake("$root/sim"), Windows.Fake("$root/sim"), Mise.Fake("$root/sim"), std.sys.Fs.Bad("$root/sim") } {
                 let a = App { name: "billing", home: "$root/home", folder: "$root/apps/billing" }
-                for d in ["home/logs", "home/state", "sim"] { make_folder("$root/$d")? }
-                put(a.config_file(), CONFIG)?
-                put("$root/home/bin/dep.exe", "dep")?
-                put("$root/home/secrets/billing-db", "sealed:postgres://p&w")?
+                set_up(root, a)?
                 put("$root/sim/releases.json", "[]")?
                 let r = seed * 7919 + 17
                 let version: u64 = 0
@@ -63,7 +60,7 @@ test "explore" (seed: u64) {
                     let w = line.split(" ")[0]
                     if w != "poll" && w != "rollback" && w != "deploy" && w != "unpin" { continue }
                     if got.starts_with("error") && !(i == 39) { continue }
-                    found = if i == 39 && got.starts_with("error") { "recovery ends in $got" } else { broken(root, a, got, was_live)? }
+                    found = if i == 39 && got.starts_with("error") { "recovery ends in $got" } else { broken(root, a, was_live)? }
                     if !found.is_empty() { break }
                     if !was_live && (State.load(a.state_file())?).live.is_some() {
                         put("$root/apps/billing/data/uploads/mine.txt", "mine")?

@@ -79,6 +79,18 @@ Breaking one of these can lose data, leak a secret or leave an app down.
 - PowerShell gets its input as base64 JSON, so no value is parsed as code or changed by the code page.
 - `secedit` works in dep's own folder, because others can write to the shared temporary one.
 
+## What the tests prove
+
+| Test | Covers |
+|---|---|
+| `model_tests.blood` | A model of deploying, rolling back and undoing, with a failure, a kill or a power cut possible at every step. Blood's `verify` explores every state it can reach, so this holds for any number of crashes |
+| `faults_tests.blood` | The real code, failing at every operation in turn, then at every pair. After each one, its state must be one that the model has |
+| `explore_tests.blood` | The real code in long random histories |
+
+They prove nothing about Windows itself. The PowerShell, `host.c`, curl and GitHub are replaced here, and only `e2e/run.ps1` runs them. Settings, tools, imports and `dep remove` aren't in the model either.
+
+If you change the steps in `switch.blood` or `build.blood`, change the model too. `faults_tests.blood` fails if they differ in a way that matters. If you add a rule to the model, add a bug that breaks it to the last test there.
+
 ## Random deployments
 
 `tests/explore_tests.blood` plays random releases, commands, failures and power cuts, and checks after each one that the saved state matches what runs, that a live app is healthy, and that its data is still there. A failure prints its seed and every step. Repeat it with `blood test -k explore --seed <seed>`.

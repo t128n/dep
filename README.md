@@ -24,10 +24,11 @@ dep is written in [Blood](https://blood-lang.org), which is early pre-alpha. Net
 blood check --all-errors && blood lint src tests && blood test
 node tools/comments.mjs
 node --test tools/comments.test.mjs
-blood test -k explore --seeds 0:1000   # random deployments, crashes and rollbacks
+blood test -k explore --seeds 0:1000          # random deployments, crashes and rollbacks
+blood test -k "a second crash" --seeds 0:40   # every pair of crashes, about 10 minutes
 ```
 
-A comment is only allowed on a line with a URL. [How dep works](docs/design.md) holds the reasons that code can't show, and where a new feature belongs.
+A comment is only allowed on a line with a URL. [How dep works](docs/design.md) holds the reasons that code can't show, what the tests prove, and where a new feature belongs.
 
 **Release:** add a note with [`rel add`](https://github.com/t128n/rel) to each change that users notice. CI keeps a release pull request open. Merge it to publish the next version, after the `windows` job has tested that exact `dep.exe`.
 
@@ -37,4 +38,4 @@ A comment is only allowed on a line with a URL. [How dep works](docs/design.md) 
 cd website && npm ci && npm run dev
 ```
 
-`npm run build` writes the site to `website/dist`. Set `SITE` to its address, and `BASE` if it isn't at the root of the domain, such as `BASE=/dep/`.
+GitHub Actions publishes it to GitHub Pages from `main`, once this repository is public.
