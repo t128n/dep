@@ -75,7 +75,7 @@ Breaking one of these can lose data, leak a secret or leave an app down.
 **Secrets**
 
 - Secrets go through stdin, because other users can read command lines.
-- A folder is locked before anything is put in it.
+- A folder is locked before anything is put in it. Users can still see that dep's folder and the apps folder exist, but not what's in them, because Node.js looks at every folder above its script.
 - The file a host reads holds the app's secrets, but never its account's password.
 - curl gets the token and the proxy through stdin too, and nothing from the environment.
 - PowerShell gets its input as base64 JSON, so no value is parsed as code or changed by the code page.

@@ -173,6 +173,7 @@ try {
       Add-Rule $acl $system 'FullControl'
       Add-Rule $acl $admins 'FullControl'
       if ($in.group) { Add-Rule $acl (Get-Group) 'ReadAndExecute' }
+      else { $acl.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule($users, 'ReadAttributes', 'Allow'))) }
       if (Test-Path -LiteralPath $in.path) {
         if (Test-Link $in.path) { throw "$($in.path) is a link" }
         $owner = [IO.Directory]::GetAccessControl($in.path).GetOwner([Security.Principal.SecurityIdentifier])

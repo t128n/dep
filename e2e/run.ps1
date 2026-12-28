@@ -92,7 +92,7 @@ try {
   Set-Dep $apps
   Check 'requests and downloads used the proxy' ((Get-Content "$sim\proxy.txt" | Sort-Object -Unique) -join ',') 'assets.test:8443,localhost:8443'
 
-  $open = { param($path) (Get-Acl $path).Access | Where-Object { $_.IdentityReference -notmatch 'Administrators$|SYSTEM$|dep-demo$' } }
+  $open = { param($path) (Get-Acl $path).Access | Where-Object { $_.IdentityReference -notmatch 'Administrators$|SYSTEM$|dep-demo$' -and $_.FileSystemRights -ne 'ReadAttributes, Synchronize' } }
   Check 'nobody else can open the app folder' @(& $open $demo).Count 0
   Check 'nobody else can open dep''s folder' @(& $open $root).Count 0
   Check 'the app can''t replace its volumes' @((Get-Acl "$demo\data").Access | Where-Object { $_.IdentityReference -match 'dep-demo$' -and $_.FileSystemRights -match 'Write|Modify|Full' }).Count 0
