@@ -113,9 +113,9 @@ function Set-Command($command) {
     })
   }
   $own = Find-Own
-  $a = @{ PathName = $command; StartMode = $(if ($s.automatic) { 'Automatic' } else { 'Manual' }); StartName = $account }
-  if ($s.password) { $a.StartPassword = $s.password } elseif ($account -like 'NT *') { $a.StartPassword = '' }
-  elseif ($own.StartName -ne 'LocalSystem' -and (Sid $own.StartName) -eq (Sid $account)) { $a.Remove('StartName') }
+  $a = @{ PathName = $command; StartMode = $(if ($s.automatic) { 'Automatic' } else { 'Manual' }) }
+  if ($s.password) { $a.StartName = $account; $a.StartPassword = $s.password }
+  elseif ($own.StartName -eq 'LocalSystem' -or (Sid $own.StartName) -ne (Sid $account)) { Invoke-Tool sc.exe config $s.name obj= $account }
   Assert-Accepted (Invoke-CimMethod -InputObject $own -MethodName Change -Arguments $a)
 }
 function Grant-LogonRight($sid) {

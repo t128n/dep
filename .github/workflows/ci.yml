@@ -10,6 +10,7 @@ concurrency:
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 env:
   BLOOD_VERSION: "0.0.22"
+  BLOOD_TEST_TIMEOUT_MS: "120000"
   REL_TOOL_VERSION: "0.2.1"
   REL_TOOL_SHA256: "c209eb7bdf4ee24c414df66115e5b1392a9ed86df389c7649bd035982ae7b799"
 jobs:
@@ -27,7 +28,7 @@ jobs:
       - run: blood check --all-errors
       - run: blood lint src tests
       - run: node tools/comments.mjs
-      - run: blood test --timeout=120
+      - run: blood test
       - run: blood test -k explore --seeds 0:500
       - run: node --test tools/comments.test.mjs
   crashes:
@@ -41,7 +42,7 @@ jobs:
           sh install.sh --version "$BLOOD_VERSION"
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
       - run: blood pkg fetch
-      - run: blood test -k "a second crash" --seeds 0:80 --timeout=120
+      - run: blood test -k "a second crash" --seeds 0:80
   website:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
