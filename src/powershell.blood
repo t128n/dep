@@ -11,10 +11,12 @@ struct Task {
 }
 
 pub layer Windows.PowerShell: Windows needs { std.sys.Process, std.sys.Env } {
+    fn home() -> str { "C:\\ProgramData\\dep" }
     fn secure(path: str, readers: Option<str>) fails { Error } {
         let _ = perform(Task { op: "secure", path: path.clone(), group: readers.clone() ?? "" })?
     }
     fn grant(path: str, group: str) fails { Error } { let _ = perform(Task { op: "grant", path: path.clone(), group: group.clone() })? }
+    fn share(path: str) fails { Error } { let _ = perform(Task { op: "share", path: path.clone() })? }
     fn link(path: str, target: str) fails { Error } { let _ = perform(Task { op: "link", path: path.clone(), target: target.clone() })? }
     fn unlink(path: str) fails { Error } { let _ = perform(Task { op: "unlink", path: path.clone() })? }
     fn encrypt(text: str) -> str fails { Error } { perform(Task { op: "encrypt", text: text.clone() })? }
@@ -23,6 +25,9 @@ pub layer Windows.PowerShell: Windows needs { std.sys.Process, std.sys.Env } {
         let bytes = std.enc.base64_decode_vec(printed, .Standard) catch { std.Malformed { .. } => fail .Server("can't read a decrypted secret") }
         std.text.from_utf8(bytes) catch { std.Malformed { .. } => fail .Server("a secret isn't UTF-8 text") }
     }
+    fn erase(path: str) fails { Error } { let _ = perform(Task { op: "erase", path: path.clone() })? }
+    fn install(settings: str, bin: str) fails { Error } { let _ = perform(Task { op: "install", path: settings.clone(), target: bin.clone() })? }
+    fn forget(group: str) fails { Error } { let _ = perform(Task { op: "forget", group: group.clone() })? }
     fn control(app: App, action: Service.Action, service: Service) fails { Error } {
         let _ = perform(task_for(app, service, std.json.encode(action).trim_matches("\"")))?
     }
@@ -34,7 +39,7 @@ pub layer Windows.PowerShell: Windows needs { std.sys.Process, std.sys.Env } {
 
 fn task_for(app: App, service: Service, op: str) -> Task {
     Task {
-        op: op.clone(), path: under(app.folder, "service"), target: under(app.home, "bin")
+        op: op.clone(), path: app.service_folder(), target: under(app.home, "bin")
         group: app.group(), service: .Some(service.clone())
     }
 }
@@ -62,9 +67,9 @@ $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 $in = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String([Console]::In.ReadToEnd())) | ConvertFrom-Json
 $s = $in.service
-$key = "HKLM:\SYSTEM\CurrentControlSet\Services\$($s.name)"
 $admins = [Security.Principal.SecurityIdentifier]'S-1-5-32-544'
 $system = [Security.Principal.SecurityIdentifier]'S-1-5-18'
+$users = [Security.Principal.SecurityIdentifier]'S-1-5-32-545'
 
 function Sid($name) { ([Security.Principal.NTAccount]($name -replace '^\.\\', "$env:COMPUTERNAME\")).Translate([Security.Principal.SecurityIdentifier]) }
 function Find-Service { Get-CimInstance Win32_Service -Filter "Name='$($s.name)'" }
@@ -89,38 +94,14 @@ function Get-Members($name) {
   }
 }
 
-$adapters = @{
-  winsw = {
-    $x = { [Security.SecurityElement]::Escape($args[0]) }
-    $vars = $s.env.PSObject.Properties | ForEach-Object { "<env name=`"$(& $x $_.Name)`" value=`"$(& $x $_.Value)`"/>" }
-    [IO.File]::WriteAllText("$($in.path)\$($s.name).xml", "<service><id>$($s.name)</id><name>$($s.name)</name><description>Managed by dep</description>
-      <executable>$(& $x $s.program)</executable><arguments>$(& $x $s.arguments)</arguments><workingdirectory>$(& $x $s.folder)</workingdirectory>
-      <logpath>$(& $x $s.logs)</logpath><log mode=`"roll-by-size`"><sizeThreshold>10240</sizeThreshold><keepFiles>8</keepFiles></log>
-      <stoptimeout>30 sec</stoptimeout>$vars</service>")
-    Install-Wrapper
-  }
-  nssm = {
-    New-Item "$key\Parameters\AppExit" -Force -Value 'Exit' | Out-Null
-    $p = @{ Application = $s.program; AppParameters = $s.arguments; AppDirectory = $s.folder
-      AppStdout = "$($s.logs)\$($s.name).out.log"; AppStderr = "$($s.logs)\$($s.name).err.log" }
-    foreach ($n in $p.Keys) { New-ItemProperty "$key\Parameters" $n -Value $p[$n] -PropertyType ExpandString -Force | Out-Null }
-    foreach ($n in 'AppRotateFiles', 'AppRotateOnline') { New-ItemProperty "$key\Parameters" $n -Value 1 -PropertyType DWord -Force | Out-Null }
-    New-ItemProperty "$key\Parameters" AppRotateBytes -Value 10485760 -PropertyType DWord -Force | Out-Null
-    Set-Variables "$key\Parameters" AppEnvironmentExtra
-    Install-Wrapper
-  }
-  native = {
-    Set-Variables $key Environment
-    "`"$($s.program)`" $($s.arguments)".Trim()
+function Copy-Program($from, $to) {
+  for ($try = 1; ; $try++) {
+    try { return Copy-Item -LiteralPath $from $to -Force } catch { if ($try -eq 20) { throw }; Start-Sleep -Milliseconds 500 }
   }
 }
-function Install-Wrapper {
-  Copy-Item -LiteralPath "$($in.target)\$($s.manager).exe" "$($in.path)\$($s.name).exe" -Force
-  "`"$($in.path)\$($s.name).exe`""
-}
-function Set-Variables($where, $name) {
-  $lines = [string[]]@($s.env.PSObject.Properties | ForEach-Object { "$($_.Name)=$($_.Value)" })
-  New-ItemProperty $where $name -Value $lines -PropertyType MultiString -Force | Out-Null
+function Set-Recovery($name) {
+  Invoke-Tool sc.exe failure $name reset= 3600 actions= restart/10000/restart/30000/restart/60000
+  Invoke-Tool sc.exe failureflag $name 1
 }
 function Set-Command($command, $create) {
   $a = @{ PathName = $command; StartMode = $(if ($s.automatic) { 'Automatic' } else { 'Manual' }); StartName = $account }
@@ -146,8 +127,7 @@ function Grant-LogonRight($sid) {
 function Get-Account { if ($s.account) { $s.account } else { "NT SERVICE\$($s.name)" } }
 function Test-Service {
   if ((Find-Service) -and -not (Find-Own)) { throw "service $($s.name) already exists and isn't dep's" }
-  $wrapper = "$($in.target)\$($s.manager).exe"
-  if ($s.manager -ne 'native' -and -not (Test-Path -LiteralPath $wrapper)) { throw "$wrapper is missing" }
+  if (-not (Test-Path -LiteralPath "$($in.target)\dep.exe")) { throw "$($in.target)\dep.exe is missing; run ``dep install`` first" }
   if ($s.account) {
     $sid = Sid $s.account
     if ($sid -eq $system -or (Get-Members (Get-LocalGroup -SID $admins).Name) -contains $sid) { throw "$($s.account) is an administrator; run the app as a less powerful account" }
@@ -158,27 +138,16 @@ function Install-Service {
   Test-Service
   $account = Get-Account
   if ($s.account) { Grant-LogonRight (Sid $account) }
-  if (-not (Find-Own)) { Set-Command "`"$($in.path)\$($s.name).exe`"" $true }
+  $program = "$($in.path)\$($s.name)"
+  $command = "`"$program.exe`" host `"$program.json`""
+  if (-not (Find-Own)) { Set-Command $command $true }
   $sid = Sid $account
 
-  $group = Get-Group
-  $acl = New-Object Security.AccessControl.RegistrySecurity
-  $acl.SetAccessRuleProtection($true, $false)
-  foreach ($r in @($system, 'FullControl'), @($admins, 'FullControl'), @($group, 'ReadKey')) {
-    $acl.AddAccessRule((New-Object Security.AccessControl.RegistryAccessRule($r[0], $r[1], 'ContainerInherit', 'None', 'Allow')))
-  }
-  Set-Acl -LiteralPath $key -AclObject $acl
-  Remove-Item "$key\Parameters" -Recurse -ErrorAction SilentlyContinue
-  Remove-ItemProperty $key Environment -ErrorAction SilentlyContinue
-
-  New-Item -ItemType Directory -Force $in.path | Out-Null
-  Remove-Item -LiteralPath "$($in.path)\$($s.name).xml" -ErrorAction SilentlyContinue
-  Set-Command (& $adapters[$s.manager]) $false
+  [void](Get-Group)
+  Copy-Program "$($in.target)\dep.exe" "$program.exe"
+  Set-Command $command $false
   if ($account.EndsWith('$')) { Invoke-Tool sc.exe managedaccount $s.name true }
-  if ($s.automatic) {
-    Invoke-Tool sc.exe failure $s.name reset= 3600 actions= restart/10000/restart/30000/restart/60000
-    Invoke-Tool sc.exe failureflag $s.name 1
-  }
+  if ($s.automatic) { Set-Recovery $s.name }
 
   $members = @(Get-Members $in.group)
   if ($members -notcontains $sid) { Add-LocalGroupMember $in.group -Member $sid.Value }
@@ -209,6 +178,30 @@ try {
       $acl = [IO.Directory]::GetAccessControl($in.path)
       Add-Rule $acl (Get-Group) 'Modify'
       [IO.Directory]::SetAccessControl($in.path, $acl)
+    }
+    'share' {
+      $acl = [IO.Directory]::GetAccessControl($in.path)
+      Add-Rule $acl $users 'ReadAndExecute'
+      [IO.Directory]::SetAccessControl($in.path, $acl)
+    }
+    'erase' {
+      if (Test-Path -LiteralPath $in.path) { & cmd.exe /d /c "rd /s /q `"$($in.path)`"" }
+      if (Test-Path -LiteralPath $in.path) { throw 'some files are still in use' }
+    }
+    'forget' { if (Get-LocalGroup $in.group -ErrorAction SilentlyContinue) { Remove-LocalGroup $in.group } }
+    'install' {
+      $exe = (Get-Process -Id (Get-CimInstance Win32_Process -Filter "ProcessId=$PID").ParentProcessId).Path
+      $own = "$($in.target)\dep.exe"
+      $command = "`"$own`" host `"$($in.path)`""
+      $old = Get-CimInstance Win32_Service -Filter "Name='dep'"
+      if ($old -and $old.PathName -ne $command) { throw "service dep already exists and isn't this one" }
+      if ($old) { $c = Get-Service dep; if ($c.Status -ne 'Stopped') { $c.Stop(); $c.WaitForStatus('Stopped', [TimeSpan]::FromSeconds(90)) } }
+      if ($exe -ne $own) { Copy-Program $exe $own }
+      if (-not $old) { New-Service dep -BinaryPathName $command -StartupType Automatic -Description 'Deploys GitHub releases' | Out-Null }
+      Set-Recovery dep
+      $path = [Environment]::GetEnvironmentVariable('Path', 'Machine')
+      if (($path -split ';') -notcontains $in.target) { [Environment]::SetEnvironmentVariable('Path', "$path;$($in.target)", 'Machine') }
+      Start-Service dep
     }
     'encrypt' {
       Add-Type -AssemblyName System.Security

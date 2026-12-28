@@ -1,0 +1,36 @@
+namespace dep
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+pub struct Settings {
+    pub apps_folder: str = "C:\\apps"
+    pub proxy: Option<str> = .None
+    pub poll_seconds: u64 = 60
+}
+
+pub fn settings_file(home: str) -> str { under(home, "dep.toml") }
+
+pub fn Settings.parse(text: str) -> Settings fails { Error } {
+    let s = decode_toml<Settings>(text)?
+    if s.poll_seconds < 10 || s.poll_seconds > ONE_DAY { fail .Server("`poll_seconds` must be 10 to $ONE_DAY") }
+    if !is_local_folder(s.apps_folder) { fail .Server("`apps_folder` must be a full path on a local drive, such as D:\\\\apps") }
+    s
+}
+
+fn is_local_folder(path: str) -> bool {
+    let p = path.replace("/", "\\")
+    p.len() > 3 && std.text.lower(p).byte(0) >= 97 && std.text.lower(p).byte(0) <= 122 && p.byte(1) == 58 && p.byte(2) == 92
+        && !p.contains("..") && !p.contains("\\\\") && !p.ends_with("\\") && !has_any(p.replace(":\\", ""), "\"<>|?*:")
+}
+
+pub fn Settings.load(home: str) -> Settings needs { std.sys.Fs } fails { Error } {
+    let file = settings_file(home)
+    if !exists(file)? { return Settings {} }
+    Settings.parse(read_file(file)?) catch { e => fail .Server("$file: ${e.message()}") }
+}
+
+pub fn decode_toml<T: std.Json>(text: str) -> T fails { Error } {
+    let doc = toml.parse(text) catch { toml.Error { line, msg, .. } => fail .Server("line $line: $msg") }
+    let settings = std.json.Value.parse(toml.encode_json(doc, false)) catch { std.json.Bad { .. } => fail .Server("can't be read") }
+    decode_settings<T>(settings) catch { e => fail e.on_server() }
+}

@@ -4,12 +4,23 @@ A `Session` is an app and its state, held under the app's lock. It runs one `Ope
 
 | File in `src/` | Holds |
 |---|---|
-| `session.blood` | What a poll, deploy, rollback and pin decide |
+| `session.blood` | What a poll, deploy, rollback and unpin decide |
 | `build.blood`, `volumes.blood` | Everything before the live app stops |
 | `switch.blood` | Stop, start, check, undo and pruning |
 | `config.blood`, `recipe.blood` | The server's settings and `score.yaml` |
 | `github.blood`, `releases.blood` | The release list, and which release to run |
-| `windows.blood`, `network.blood` | The two services that reach outside, and `powershell.blood` behind the first |
+| `tools.blood`, `secrets.blood` | What `dep tool` and `dep secret` manage, and who uses it |
+| `host.blood`, `host.c` | `dep host`, which Windows starts to run an app or dep itself |
+| `remove.blood`, `settings.blood` | `dep remove`, and dep's own settings |
+| `windows.blood`, `network.blood` | The services that reach outside, and `powershell.blood` behind the first |
+
+## Where a new feature belongs
+
+- **What the app is** goes into `score.yaml`: anything that's the same on every server. **Where and as whom it runs** goes into the app's settings, because whoever can publish a release must never choose an account, a path or a secret.
+- **Settings are policy, state is what happened.** `automatic` is a setting. A pin is state: only naming a version or a rollback sets it, and only `unpin` or a plain `deploy` clears it.
+- **Commands about an app** are plain verbs. **Commands about a thing** are `dep <thing> <verb>`, in the singular, and what can be added can be listed and removed. Nothing in use can be removed.
+- **The server only receives.** Building, resolving versions and choosing tools happen elsewhere.
+- **One way to do each thing.** A second way needs a user who can't use the first.
 
 ## Rules to keep
 
@@ -22,6 +33,16 @@ Breaking one of these can lose data, leak a secret or leave an app down.
 - The end of an operation is saved before the cleanup. Otherwise a cleanup that keeps failing restarts the app at every poll.
 - `Error.Release` rejects a version for good. Use it only when trying again can't help.
 
+**Deployments**
+
+- Each version is kept once. A copy of the live version would push out the one to go back to.
+
+**Saved state**
+
+- A field added to a saved struct needs a default, so that files from before it still load. A test holds files from 0.7.0. Anything else needs a new schema and code that converts the old one.
+- `remove` deletes the app's settings last. Without them, it couldn't be run again after a crash.
+- `remove --data` leaves deleting to `rd`, which removes a link without following it. An app can put links in its volumes.
+
 **App data**
 
 - A volume is built under another name and renamed when it's complete. After that, dep never writes to it.
@@ -31,16 +52,30 @@ Breaking one of these can lose data, leak a secret or leave an app down.
 
 **Services**
 
-- The wrappers are shared by all deployments of an app, so a service only changes while it's stopped.
 - dep only touches services that run something from the app's own folder.
 - A password that can't be opened stops a switch, but not the way back. Windows still has the password if the account is the same, and `preflight` insists on the old one if it isn't.
-- The release command always runs through WinSW, which reports its exit code.
+- The release command is a service too, so it never has dep's rights. The host passes its exit code to Windows.
+- Each service runs its own copy of `dep.exe`. Windows locks a running program, so a shared one would block upgrades.
+- The host runs as the app's account, so it can do nothing that the app can't.
+- An app is started suspended and put in a job first, so nothing it starts can outlive its service.
+- The host counts failed liveness checks only after the first good one, or after `health_timeout`. Otherwise it would restart an app that starts slowly, over and over.
+- A hung app stops with an error, so Windows restarts it like one that crashed.
+- The host catches Ctrl+C in a handler instead of ignoring it, because the app would inherit ignoring it.
+- A service keeps its name for good. Only what it runs changes, and only while it's stopped.
 - An app counts as healthy only while its service runs. Another program on the port could answer for it.
+
+**Tools**
+
+- mise does all resolving, downloading and checking, and only on the PC. The server never runs mise.
+- A tool is unpacked where only administrators can open it, opened for reading and then renamed, so a half-installed one is never used.
+- A deployment records the exact versions it runs with, and those can't be removed.
 
 **Secrets**
 
-- Secrets go through stdin, because other users can read command lines. That includes the command line of a `native` service.
-- A service's registry key is locked before anything is written to it, and folders before anything is put in them.
+- Secrets go through stdin, because other users can read command lines.
+- A folder is locked before anything is put in it.
+- The file a host reads holds the app's secrets, but never its account's password.
+- curl gets the token and the proxy through stdin too, and nothing from the environment.
 - PowerShell gets its input as base64 JSON, so no value is parsed as code or changed by the code page.
 - `secedit` works in dep's own folder, because others can write to the shared temporary one.
 
@@ -52,11 +87,14 @@ Breaking one of these can lose data, leak a secret or leave an app down.
 |---|---|
 | `publish <version> <status> [files]` | Releases a zip whose health check answers `<status>` |
 | `withdraw <version>` | Removes a release |
-| `poll`, `deploy [version]`, `rollback`, `pin`, `unpin`, `import <folder>` | Runs the command |
+| `poll`, `deploy [version]`, `rollback [version]`, `unpin`, `import <folder>` | Runs the command |
 | `config <TOML>` | Rewrites the app's settings |
 | `app <version>` | Checks what the running service serves; `nothing` when it's down |
 | `file <path> = <text>`, `lacks <path> <text>`, `no <path>` | Checks a file |
 | `write <path> <text>`, `remove <path>` | Changes a file |
+| `remove-app [--data]`, `check <path>` | Runs `dep remove billing` or `dep check` |
+| `tool download <tool> <version>`, `tool install <tool>`, `tool remove <tool>`, `secret set <name> <value>`, `secret list`, `secret remove <name>` | Runs the command, with `<version>` as mise's answer |
+| `holds <path> <text>` | Checks that a file contains a text |
 | `fail glitch <op> <n>` | The nth call of a Windows operation fails |
 | `fail cut <op> <n>` | The same, and everything fails until `reboot` |
 

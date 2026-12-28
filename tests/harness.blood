@@ -57,11 +57,19 @@ fn is_foreign(sim: str, name: str) -> bool needs { std.sys.Fs } {
 }
 
 layer Windows.Fake(move sim: str): Windows needs { std.sys.Fs } {
+    fn home() -> str { under(above(sim), "home") }
     fn secure(path: str, _readers: Option<str>) fails { Error } {
         strike(sim, "secure")?
         make_folder(path)?
     }
     fn grant(_path: str, _group: str) fails { Error } { strike(sim, "grant")? }
+    fn share(_path: str) fails { Error } { strike(sim, "share")? }
+    fn erase(path: str) fails { Error } {
+        strike(sim, "erase")?
+        remove_folder(path)?
+    }
+    fn install(_settings: str, _bin: str) fails { Error } {}
+    fn forget(_group: str) fails { Error } { strike(sim, "forget")? }
     fn link(path: str, target: str) fails { Error } {
         strike(sim, "link")?
         std.sys.Fs.symlink(target, path) catch { e => fail Error.from_io(e) }
@@ -85,7 +93,7 @@ layer Windows.Fake(move sim: str): Windows needs { std.sys.Fs } {
             return
         }
         match action {
-            .Check => if s.manager is .Nssm && !has("${app.home}/bin/nssm.exe") { fail .Server("nssm.exe is missing") }
+            .Check => if !has("${app.home}/bin/dep.exe") { fail .Server("dep.exe is missing") }
             .Apply => {
                 if text(state) == "running" { fail .Server("${s.name} was changed while it ran") }
                 let next = s.clone()
@@ -118,6 +126,19 @@ layer Windows.Fake(move sim: str): Windows needs { std.sys.Fs } {
     }
 }
 
+layer Mise.Fake(move sim: str): Mise needs { std.sys.Fs } {
+    fn latest(request: str) -> str fails { Error } {
+        if request.contains("nope") { fail .Server("nope not found in mise tool registry") }
+        text("$sim/mise-version")
+    }
+    fn install_into(tool: str, folder: str) fails { Error } {
+        if tool.contains("source-only") { put("$folder/README", tool)?; return }
+        put("$folder/node.exe", tool)?
+        put("$folder/bin/npm.exe", tool)?
+        put("$folder/lib/größe.js", tool)?
+    }
+}
+
 layer std.sys.Fs.Bad(move sim: str): std.sys.Fs needs { std.sys.Fs } {
     fn copy_file_with(from: str, to: str, opts: std.sys.CopyOptions) -> u64 fails { std.sys.IoError } {
         if to.ends_with("b.txt") && std.sys.Fs.exists("$sim/disk-full")? { fail std.sys.io(.Denied, to) }
@@ -138,16 +159,18 @@ layer std.sys.Fs.Bad(move sim: str): std.sys.Fs needs { std.sys.Fs } {
 fn publish(sim: str, words: Vec<str>) needs { std.sys.Fs } fails { Error } {
     let version = words[1]
     let bundle = zip.Archive.new()
-    let command = if words.contains("secret-in-command") { "[./billing.exe, '$${resources.db.url}']" } else { "[./billing.exe]" }
-    bundle.put("score.yaml", RECIPE.replace("[./billing.exe]", command), .Deflated) catch { e => fail .Server("can't build the zip: $e") }
-    for exe in ["billing.exe", "migrate.exe"] { bundle.put(exe, version, .Deflated) catch { e => fail .Server("can't build the zip: $e") } }
+    let command = if words.contains("@node") { "[node, server.js]" } else { "[./billing.exe]" }
+    let recipe = if words.contains("@no-migration") { RECIPE.replace(", annotations: {dep/release-command: './migrate.exe up'}", "") } else { RECIPE }
+    bundle.put("score.yaml", recipe.replace("[./billing.exe]", command).replace("    readinessProbe:", if words.contains("@live") { "    livenessProbe: {httpGet: {path: /live, port: 8080}}\n    readinessProbe:" } else { "    readinessProbe:" }).replace("migrate.exe up'", if words.contains("@node") { "migrate.exe up', dep/tools: node@22" } else { "migrate.exe up'" }), .Deflated) catch { e => fail .Server("can't build the zip: $e") }
+    let programs: Vec<str> = if words.contains("@no-program") { ["migrate.exe"] } else { ["billing.exe", "migrate.exe"] }
+    for exe in programs { bundle.put(exe, version, .Deflated) catch { e => fail .Server("can't build the zip: $e") } }
     bundle.put("http-status", words[2], .Stored) catch { e => fail .Server("can't build the zip: $e") }
     for i in 3..words.len() { bundle.put(words[i], "from the zip", .Stored) catch { e => fail .Server("can't build the zip: $e") } }
     let bytes = zip.Archive.to_bytes(bundle)
     let name = "billing_$version.zip"
     std.sys.Fs.write("$sim/$name", bytes) catch { e => fail Error.from_io(e) }
     let all = if has("$sim/releases.json") { load<Vec<Release>>("$sim/releases.json")? } else { [] }
-    all.push(Release { tag_name: "v$version", assets: [Release.Asset { name: name.clone(), url: name, state: "uploaded", digest: .Some("sha256:${std.enc.hex_32(std.crypto.sha256(bytes))}") }] })
+    all.push(Release { tag_name: "v$version", assets: [Release.Asset { name: name.clone(), url: name, state: "uploaded", digest: if words.contains("@no-digest") { .None } else { .Some("sha256:${std.enc.hex_32(std.crypto.sha256(bytes))}") } }] })
     save("$sim/releases.json", all)?
 }
 
@@ -155,7 +178,7 @@ fn outcome(r: Result<Outcome, Error>) -> str {
     match r { .Ok(.Idle) => "idle", .Ok(.Live { version }) => "live $version", .Ok(.Failed { reason }) => "failed: $reason", .Err(e) => "error: ${e.message()}" }
 }
 
-fn step(root: str, a: App, line: str) -> (str, str) needs { Machine } fails { Error } {
+fn step(root: str, a: App, line: str) -> (str, str) needs { Machine, Mise } fails { Error } {
     let cut = line.split_once(" => ") catch { NotFound {} => std.text.Pair { before: line.clone(), after: "" } }
     let w = cut.before.trim().split(" ")
     let arg = if w.len() > 1 { w[1].clone() } else { "" }
@@ -164,7 +187,7 @@ fn step(root: str, a: App, line: str) -> (str, str) needs { Machine } fails { Er
     match w[0] {
         "publish" => publish("$root/sim", w)?,
         "withdraw" => { let all = load<Vec<Release>>("$root/sim/releases.json")?; save("$root/sim/releases.json", all.filter { r => r.tag_name != "v$arg" })? }
-        "config" => put(a.config_file(), "$CONFIG\n${std.text.join(w.slice(1, w.len()), " ").replace("; ", "\n")}\n")?,
+        "config" => put(a.config_file(), "${if arg == "keep" { CONFIG.replace("keep = 2\n", "") } else { CONFIG }}\n${std.text.join(w.slice(1, w.len()), " ").replace("; ", "\n")}\n")?,
         "write" => put(path, w[2])?,
         "remove" => std.sys.Fs.remove_tree(path) catch { e => fail Error.from_io(e) },
         "fail" => put("$root/sim/fail-on", std.text.join(w.slice(1, 4), " "))?,
@@ -172,15 +195,27 @@ fn step(root: str, a: App, line: str) -> (str, str) needs { Machine } fails { Er
         "file" => return (text(path), w[3].clone()),
         "no" => return (if has(path) { "$arg exists" } else { "" }, ""),
         "lacks" => return (if text(path).contains(w[2]) { "$arg holds ${w[2]}" } else { "" }, ""),
+        "holds" => return (if text(path).contains(w[2]) { "yes" } else { "$arg lacks ${w[2]}" }, "yes"),
+        "check" => return (try { check_file(path)?; "fine" } catch { e => e.message() }, cut.after),
         "app" => return (if text("$root/sim/dep-billing.state") == "running" { text("${text("$root/sim/serving")}/billing.exe") } else { "nothing" }, arg),
-        "poll" | "deploy" | "rollback" | "pin" | "unpin" | "import" => return (outcome(try {
+        "secret" => return (try { match w[1] {
+            "set" => { set_secret("$root/home", w[2], w[3])?; "" }
+            "list" => std.text.join(secret_names("$root/home")?, ",")
+            _ => { remove_secret("$root/home", w[2])?; "removed" }
+        } } catch { e => "error: ${e.message()}" }, cut.after),
+        "tool" => return (try { match w[1] {
+            "download" => { put("$root/sim/mise-version", w[3])?; download_tool(w[2], "$root/sim")? }
+            "install" => install_tool("$root/home", w[2], "$root/sim")?.label()
+            _ => { remove_tool("$root/home", w[2])?; "removed" }
+        } } catch { e => "error: ${e.message()}" }, cut.after),
+        "poll" | "deploy" | "rollback" | "unpin" | "import" | "remove-app" => return (outcome(try {
             let s = Session.open(a)?
             match w[0] {
                 "poll" => s.poll()?
                 "deploy" => s.deploy_version(named)?
-                "rollback" => s.rollback(.None)?
-                "pin" => s.pin()?
+                "rollback" => s.rollback(named)?
                 "unpin" => s.unpin()?
+                "remove-app" => s.remove(arg == "--data")?
                 _ => s.import_volume("uploads", path)?
             }
         }), cut.after)
@@ -194,14 +229,17 @@ fn play(script: str) -> bool needs { std.sys.Host } {
         let t = std.r#test.TempDir.with_prefix("dep")?
         defer std.r#test.TempDir.close(move t)?
         let root = t.path().clone()
-        provide { Network.Fake("$root/sim"), Windows.Fake("$root/sim"), std.sys.Fs.Bad("$root/sim") } {
+        let env = std.sys.EnvMap.from([("PATH", "/system")]) catch { std.Malformed { .. } => fail Error.Server("bad environment") }
+        provide { std.sys.Env.Fixed(env), Network.Fake("$root/sim"), Windows.Fake("$root/sim"), Mise.Fake("$root/sim"), std.sys.Fs.Bad("$root/sim") } {
             let a = App { name: "billing", home: "$root/home", folder: "$root/apps/billing" }
             for d in ["home/logs", "home/state", "sim"] { make_folder("$root/$d")? }
             put(a.config_file(), CONFIG)?
+            put("$root/home/bin/dep.exe", "dep")?
             put("$root/home/secrets/billing-db", "sealed:postgres://p&w")?
             for line in script.lines() {
                 if line.trim().is_empty() { continue }
-                let (got, want) = step(root, a, line.trim())?
+                let folder = if exists("$root/sim/apps-folder")? { read_file("$root/sim/apps-folder")? } else { "apps" }
+                let (got, want) = step(root, App { folder: "$root/${folder.trim()}/billing", ..a.clone() }, line.trim())?
                 let quiet = line.trim().starts_with("no ") || line.trim().starts_with("lacks ")
                 if !got.replace("$root/", "").starts_with(want) || (quiet && !got.is_empty()) { fail Error.Server("`${line.trim()}` got `$got`") }
             }

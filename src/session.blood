@@ -1,13 +1,13 @@
 namespace dep
 
-pub bundle Machine = { std.sys.Fs, std.sys.Clock, std.sys.Stdio, Network, Windows }
+pub bundle Machine = { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio, Network, Windows }
 
 pub struct Session { pub app: App, pub state: State }
 
 pub enum Outcome { Idle, Live { version: str }, Failed { reason: str } }
 
 pub fn Session.open(app: App) -> Session needs { Machine } fails { Error } {
-    let s = Session { app: app.clone(), state: State.load(app.state_file())? }
+    let s = Session { app: app.clone(), state: app.state()? }
     if s.state.in_progress is .Some(op) {
         app.say("[${op.target.id}] undoing an interrupted run")
         s.undo()?
@@ -22,13 +22,13 @@ fn Session.releases(s: Session, config: Config) -> Vec<Release> needs { Machine 
 }
 
 pub fn App.github(a: App, config: Config) -> GitHub needs { std.sys.Fs, Windows } fails { Error } {
-    GitHub { host: config.host.clone(), repo: config.repo.clone(), token: a.reveal_option(config.token)? }
+    GitHub { host: config.host.clone(), repo: config.repo.clone(), token: a.reveal_option(config.token)?, proxy: a.reveal_option(Settings.load(a.home)?.proxy)? }
 }
 
 pub fn Session.poll(mut s: Session) -> Outcome needs { Machine } fails { Error } {
     let config = s.app.config()?
     if s.state.pinned.is_some() || !config.automatic { return .Idle }
-    let c = planned(s.releases(config)?, config, s.state, s.app.settings_sha256(config)?) ?? return .Idle
+    let c = planned(s.releases(config)?, config, s.state, s.app.settings_sha256()?) ?? return .Idle
     s.deploy(config, c, .None)?
 }
 
@@ -44,7 +44,7 @@ fn Session.deploy(mut s: Session, config: Config, c: Candidate, pin: Option<str>
     let target = Deployment.Ref { id: s.state.next_id, version: c.version.to_str() }
     s.state.next_id += 1
     s.state.in_progress = .Some(Operation {
-        kind: .Deploy { digest: c.asset.digest.clone(), settings: s.app.settings_sha256(config)? }, target, previous: s.state.live.clone(), stage: .DownloadBundle, pin: pin.clone()
+        kind: .Deploy { digest: c.asset.digest.clone(), settings: s.app.settings_sha256()? }, target, previous: s.state.live.clone(), stage: .DownloadBundle, pin: pin.clone()
     })
     let outcome = s.conclude(try {
         s.build(config, c)?
@@ -54,23 +54,16 @@ fn Session.deploy(mut s: Session, config: Config, c: Candidate, pin: Option<str>
     outcome
 }
 
-pub fn Session.rollback(mut s: Session, id: Option<u64>) -> Outcome needs { Machine } fails { Error } {
+pub fn Session.rollback(mut s: Session, version: Option<str>) -> Outcome needs { Machine } fails { Error } {
     let live = s.state.live.clone() ?? fail .Server("nothing is deployed yet")
-    let earlier = s.state.history.filter { d => if id is .Some(wanted) { d.id == wanted && wanted != live.id } else { d.id < live.id } }
-    if earlier.is_empty() { fail .Server("there's no such earlier deployment on this server") }
-    let target = earlier[earlier.len() - 1].clone()
+    let choices = s.state.history.filter { d => if version is .Some(v) { d.version == v && d.id != live.id } else { d.id < live.id } }
+    if choices.is_empty() { fail .Server("there's no such deployment to go back to; `dep status ${s.app.name}` lists them") }
+    let target = choices[choices.len() - 1].clone()
     s.preflight(target.id)?
     s.state.in_progress = .Some(Operation {
         kind: .Rollback, pin: .Some(target.version.clone()), target, previous: .Some(live), stage: .AfterInstall
     })
     s.conclude(try s.switch())?
-}
-
-pub fn Session.pin(mut s: Session) -> Outcome needs { Machine } fails { Error } {
-    let live = s.state.live.clone() ?? fail .Server("nothing is deployed yet")
-    s.state.pinned = .Some(live.version)
-    s.save()?
-    .Idle
 }
 
 pub fn Session.unpin(mut s: Session) -> Outcome needs { Machine } fails { Error } {

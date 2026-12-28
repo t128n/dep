@@ -1,6 +1,7 @@
 namespace dep
 
 fn config_problem(text: str) -> str { try { let _ = Config.parse(text)?; "fine" } catch { e => e.message() } }
+fn settings_problem(text: str) -> str { try { let _ = Settings.parse(text)?; "fine" } catch { e => e.message() } }
 fn recipe_problem(text: str) -> str { try { let _ = Recipe.parse(text)?; "fine" } catch { e => e.message() } }
 
 const REPO: str = "repo = 'acme/billing'\nasset = 'billing_{version}.zip'\n"
@@ -8,15 +9,15 @@ const REPO: str = "repo = 'acme/billing'\nasset = 'billing_{version}.zip'\n"
 test "config mistakes are named" {
     let cases: Vec<(str, str)> = [
         ("", "fine")
-        ("host = 'acme.ghe.com'\n[resources.db]\nurl = 'x'\n[service]\nmanager = 'native'\naccount = 'ACME\\svc$'", "fine")
+        ("host = 'acme.ghe.com'\n[resources.db]\nurl = 'x'\n[service]\naccount = 'ACME\\svc$'", "fine")
         ("kep = 3", "`kep` isn't a setting dep knows")
         ("[service]\nuser = 'x'", "`user` isn't a setting dep knows")
         ("keep = 'three'", "`keep` is missing or isn't a whole number")
         ("keep = 0", "`keep` must be at least 1")
         ("tag = 'latest'", "`tag` must contain {version} once")
         ("host = 'evil.com/x'", "`host` must be a host name such as acme.ghe.com")
-        ("service.manager = 'systemd'", "`manager` is missing or isn't winsw, nssm or native")
-        ("service.name = \"x' or 1\"", "service.name may hold letters, digits, `-`, `_` and `.`")
+        ("service.manager = 'winsw'", "`manager` isn't a setting dep knows")
+        ("strip = 1", "`strip` isn't a setting dep knows")
         ("service.password = 'x'", "service.password needs service.account")
     ]
     for (extra, want) in cases { assert config_problem("$REPO$extra") == want }
@@ -33,7 +34,9 @@ test "the recipe refuses what it can't honour" {
     let two = "resources: {a: {type: volume}, b: {type: volume}}"
     let cases: Vec<(str, str, str)> = [
         ("", "", "fine")
-        ("livenessProbe: {}", "", "`livenessProbe` isn't a setting dep knows")
+        ("startupProbe: {}", "", "`startupProbe` isn't a setting dep knows")
+        ("livenessProbe: {httpGet: {path: /live, port: 80}}", "", "fine")
+        ("livenessProbe: {httpGet: {path: live, port: 80}}", "", "livenessProbe.httpGet needs a path like /health and a port, over HTTP")
         ("resources: {limits: {cpu: '1'}}", "", "`resources` isn't a setting dep knows")
         ("variables: {PORT: 8080}", "", "the variable PORT must be text; put it in quotes")
         ("readinessProbe: {httpGet: {path: health, port: 80}}", "", "readinessProbe.httpGet needs a path like /health and a port, over HTTP")
@@ -101,4 +104,45 @@ test "arguments follow the Windows quoting rules" {
 
 test "failing apps are polled less and less, up to 15 minutes" {
     for (failures, seconds) in [(0u64, 0u64), (1, 60), (3, 240), (4, 480), (9, 900)] { assert backoff_seconds(failures) == seconds }
+}
+
+test "tool requests" {
+    let cases = [
+        ("node@22", "node|22|node"), ("node", "node||node"), ("aqua:jqlang/jq@1.8.2", "jq|1.8.2|aqua:jqlang/jq")
+        ("java@temurin-21", "java|temurin-21|java"), ("npm:@acme/tool@1.0", "tool|1.0|npm:@acme/tool"), ("npm:@acme/tool", "tool||npm:@acme/tool")
+    ]
+    for (text, want) in cases {
+        let r = Tool.Request.parse(text)?
+        assert "${r.name}|${r.version}|${r.source}" == want
+    }
+    for text in ["", "node@", "node@../x", "node@22 x", "no de@1", "..@1"] {
+        assert (try Tool.Request.parse(text)).is_err()
+    }
+}
+
+test "tools in a recipe" {
+    let with_tools = recipe("", "").replace("team/size: 5", "dep/tools: TOOLS")
+    for (tools, want) in [
+        ("node@22 jq", "fine")
+        ("node@22 node@20", "`node` is listed twice in dep/tools")
+        ("node@", "`node@` isn't a tool like node@22")
+        ("22", "the annotation dep/tools must be text; put it in quotes")
+    ] { assert recipe_problem(with_tools.replace("TOOLS", tools)) == want }
+}
+
+test "dep's own settings are strict, and a missing file means the defaults" {
+    assert settings_problem("") == "fine"
+    assert settings_problem("proxy = 'http://proxy:8080'\npoll_seconds = 10") == "fine"
+    for good in ["D:/apps", "d:\\Program Files\\apps"] { assert settings_problem("apps_folder = '$good'") == "fine" }
+    for bad in ["apps", "D:", "D:\\", "\\\\server\\share", "D:\\a\\..\\b", "D:\\a\\", "D:\\a:b", "1:\\a", ""] {
+        assert settings_problem("apps_folder = '$bad'").starts_with("`apps_folder` must be a full path")
+    }
+    assert settings_problem("poll_seconds = 9") == "`poll_seconds` must be 10 to 86400"
+    assert settings_problem("pol_seconds = 60") == "`pol_seconds` isn't a setting dep knows"
+}
+
+test "curl's settings are quoted, and control characters are refused" {
+    assert setting("header", "If-None-Match: \"a\\b\"")? == "header = \"If-None-Match: \\\"a\\\\b\\\"\"\n"
+    assert setting("proxy", "")? == "proxy = \"\"\n"
+    assert (try setting("header", "x\nproxy = evil")).is_err()
 }

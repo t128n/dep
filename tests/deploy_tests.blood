@@ -99,7 +99,8 @@ test "a power cut at any step is undone, and the version still deploys later" {
                 publish 0.1.0 200 uploads/a.txt uploads/b.txt
                 poll => live
                 write apps/billing/data/uploads/a.txt precious
-                config service.name = "other"
+                write home/secrets/account sealed:hunter2
+                config service.account = "x"; service.password = "secret:account"
                 publish 0.2.0 200
                 fail cut $op $nth
                 poll
@@ -108,8 +109,7 @@ test "a power cut at any step is undone, and the version still deploys later" {
                 poll
                 publish 0.2.0 200
                 deploy => live 0.2.0
-                file sim/other.state = running
-                no sim/dep-billing.state
+                file sim/dep-billing.state = running
                 file apps/billing/data/uploads/a.txt = precious
                 """) }
         }
@@ -117,7 +117,7 @@ test "a power cut at any step is undone, and the version still deploys later" {
 }
 
 test "recovery alone brings the old version back" {
-    for cut in ["apply 2", "start 2", "stop 3", "state 2"] {
+    for cut in ["apply 2", "start 2", "stop 2", "state 2"] {
         provide { std.sys.Host } { assert play("""
             publish 0.1.0 200
             poll => live
@@ -171,7 +171,7 @@ test "a folder that can't be deleted neither restarts the app nor blocks deploys
         write sim/starts none
         poll => idle
         poll => idle
-        file sim/starts = none
+        lacks sim/starts dep-billing
         remove sim/stuck
         publish 0.3.0 200
         poll => live 0.3.0
@@ -272,64 +272,6 @@ test "a zip that can't be laid out is rejected once" {
     }
 }
 
-test "changing the manager, name and account moves the service, and rollback moves it back" {
-    for manager in ["native", "nssm", "winsw"] {
-        provide { std.sys.Host } { assert play("""
-            publish 0.1.0 200
-            poll => live
-            config service.manager = "$manager"; service.name = "Billing"; service.account = 'ACME\\svc'; service.password = "secret:account"
-            write home/secrets/account sealed:hunter2
-            write home/bin/nssm.exe x
-            publish 0.2.0 200
-            poll => live 0.2.0
-            file sim/billing.json = {
-            lacks home/state/billing.2.json hunter2
-            no sim/dep-billing.state
-            file sim/billing.state = running
-            rollback => live 0.1.0
-            app 0.1.0
-            no sim/billing.state
-            publish 0.3.0 500
-            deploy 0.3.0 => failed
-            app 0.1.0
-            no sim/billing.state
-            """) }
-    }
-}
-
-test "configuration mistakes never touch the live app, or anyone else's service" {
-    for (config, want) in [
-        ("service.name = \"Spooler\"", "error: service Spooler already exists")
-        ("service.manager = \"nssm\"", "error: nssm.exe is missing")
-        ("service.account = \"x\"; service.password = \"secret:none\"", "error: secret `none` doesn't exist")
-        ("service.name = \"dep-billing-release\"", "error")
-    ] {
-        provide { std.sys.Host } { assert play("""
-            publish 0.1.0 200
-            poll => live
-            write sim/spooler.state running
-            write sim/starts none
-            config $config
-            publish 0.2.0 200
-            poll => $want
-            app 0.1.0
-            file sim/starts = none
-            file sim/spooler.state = running
-            """) }
-    }
-}
-
-test "a rename that only changes case keeps the service" {
-    provide { std.sys.Host } { assert play("""
-        publish 0.1.0 200
-        poll => live
-        config service.name = "dep-Billing"
-        publish 0.2.0 200
-        poll => live 0.2.0
-        app 0.2.0
-        """) }
-}
-
 test "the old version comes back even when its password is gone" {
     provide { std.sys.Host } { assert play("""
         config service.account = "x"; service.password = "secret:account"
@@ -361,16 +303,6 @@ test "a release command that disappears is tried again" {
         publish 0.1.0 200 release-vanishes
         poll => error: the release command's service disappeared
         poll => error
-        """) }
-}
-
-test "native services keep secrets off the command line" {
-    provide { std.sys.Host } { assert play("""
-        config service.manager = "native"
-        publish 0.1.0 200 secret-in-command
-        poll => error: with service.manager = "native"
-        config service.manager = "winsw"
-        deploy => live 0.1.0
         """) }
 }
 
@@ -451,12 +383,12 @@ test "a volume that failed twice is built the third time" {
 
 test "new settings lift a rejection" {
     provide { std.sys.Host } { assert play("""
-        config strip = 5
-        publish 0.1.0 200
+        publish 0.1.0 500
         poll => failed
         poll => idle
-        config strip = 0
-        poll => live 0.1.0
+        config automatic = true
+        poll => failed
+        poll => idle
         """) }
 }
 
@@ -475,7 +407,346 @@ test "a switch that can't be recorded never restarts the live app" {
 test "state from another version is named as such" {
     provide { std.sys.Host } { assert play("""
         publish 0.1.0 200
-        write home/state/billing.json {"schema":2,"in_progress":{"creates":true}}
-        poll => error: home/state/billing.json was written by another version
+        write home/state/billing.json {"schema":4,"live":{"creates":true}}
+        poll => error: home/state/billing.json was written by a dep from before
+        write home/state/billing.json {"schema":99,"live":{"creates":true}}
+        poll => error: home/state/billing.json was written by a newer dep
         """) }
+}
+
+test "a tool travels from a PC to the server and into the app" {
+    provide { std.sys.Host } { assert play("""
+        tool download node@22 22.11.0 => node-22.11.0-windows-x64.zip
+        tool install node => node@22.11.0
+        tool install node => node@22.11.0
+        file home/tools/node/22.11.0/files/node.exe = node@22.11.0
+        file home/tools/node/22.11.0/files/lib/größe.js = node@22.11.0
+        no home/tools/incoming
+        no sim/node-22.11.0-windows-x64.zip.partial
+        publish 0.1.0 200 @node
+        poll => live 0.1.0
+        holds home/state/billing.1.json tools/node/22.11.0/files/node.exe
+        holds home/state/billing.1.json files/bin;/system
+        holds home/state/billing.1.json "PATH":
+        app 0.1.0
+        """) }
+}
+
+test "an app waits for its tool, and an update keeps the way back" {
+    provide { std.sys.Host } { assert play("""
+        publish 0.1.0 200 @node
+        poll => error: node@22 isn't installed here; run `dep tool download node@22`
+        tool download node@20 20.18.0
+        tool install node
+        poll => error: node@22 isn't installed here
+        tool download node@22 22.9.0
+        tool install node
+        poll => live 0.1.0
+        tool download node@22 22.2.0
+        tool install node@22.2.0
+        tool download node@22 22.11.0
+        tool install node@22
+        tool download node@22 22.10.0
+        tool install node@22.10.0
+        publish 0.2.0 200 @node
+        poll => live 0.2.0
+        holds home/state/billing.4.json node@22.11.0
+        tool remove node@20.18.0 => removed
+        rollback => live 0.1.0
+        """) }
+}
+
+test "a tool that a deployment needs can't be removed" {
+    provide { std.sys.Host } { assert play("""
+        tool download node@22 22.11.0
+        tool install node
+        publish 0.1.0 200 @node
+        poll => live
+        tool remove node@22.11.0 => error: node@22.11.0 is still used by a deployment of billing
+        tool remove node@22 => error: `node@22` isn't installed
+        """) }
+}
+
+test "tools that can't work are refused while downloading or installing" {
+    provide { std.sys.Host } { assert play("""
+        tool download nope 1 => error: nope not found
+        tool download source-only 1.0 => error: source-only 1.0 holds no Windows program
+        tool install node => error: there's no zip of node in this folder
+        write sim/node-22.0.0-windows-x64.zip junk
+        tool install node => error: can't read the zip
+        no home/tools/node
+        """) }
+}
+
+test "a rollback can name its version" {
+    provide { std.sys.Host } { assert play("""
+        config keep = 3
+        publish 0.1.0 200
+        poll => live
+        publish 0.2.0 200
+        poll => live
+        publish 0.3.0 200
+        poll => live
+        rollback 0.9.0 => error: there's no such deployment to go back to
+        rollback 0.3.0 => error: there's no such deployment to go back to
+        rollback 0.1.0 => live 0.1.0
+        rollback => error: there's no such deployment to go back to
+        rollback 0.2.0 => live 0.2.0
+        poll => idle
+        app 0.2.0
+        """) }
+}
+
+test "each version is kept once, so there's always another to go back to" {
+    provide { std.sys.Host } { assert play("""
+        publish 0.1.0 200
+        poll => live
+        publish 0.2.0 200
+        poll => live
+        rollback => live 0.1.0
+        unpin
+        poll => live 0.2.0
+        deploy => live 0.2.0
+        rollback => live 0.1.0
+        app 0.1.0
+        """) }
+}
+
+test "a secret that an app or a deployment needs can't be removed" {
+    provide { std.sys.Host } { assert play("""
+        secret set spare x
+        secret set account hunter2
+        secret list => account,billing-db,spare
+        secret remove spare => removed
+        secret remove spare => error: secret `spare` doesn't exist
+        secret remove billing-db => error: secret `billing-db` is still used by billing
+        config service.account = "x"; service.password = "secret:account"
+        publish 0.1.0 200
+        poll => live
+        config automatic = true
+        secret remove account => error: secret `account` is still used by billing
+        """) }
+}
+
+test "a new account moves the service, and a rollback moves it back" {
+    provide { std.sys.Host } { assert play("""
+        publish 0.1.0 200
+        poll => live
+        config service.account = 'ACME\\svc'; service.password = "secret:account"
+        write home/secrets/account sealed:hunter2
+        publish 0.2.0 200
+        poll => live 0.2.0
+        holds sim/dep-billing.json ACME
+        holds sim/dep-billing.json hunter2
+        lacks home/state/billing.2.json hunter2
+        rollback => live 0.1.0
+        app 0.1.0
+        lacks sim/dep-billing.json ACME
+        publish 0.3.0 500
+        deploy 0.3.0 => failed
+        app 0.1.0
+        lacks sim/dep-billing.json ACME
+        """) }
+}
+
+test "mistakes on the server never touch the live app" {
+    for (step, want) in [
+        ("remove home/bin/dep.exe", "error: dep.exe is missing")
+        ("config service.account = \"x\"; service.password = \"secret:none\"", "error: secret `none` doesn't exist")
+    ] {
+        provide { std.sys.Host } { assert play("""
+            publish 0.1.0 200
+            poll => live
+            write sim/starts none
+            $step
+            publish 0.2.0 200 @no-migration
+            poll => $want
+            app 0.1.0
+            lacks sim/starts dep-billing
+            """) }
+    }
+}
+
+test "a service that someone else made is never touched" {
+    provide { std.sys.Host } { assert play("""
+        write sim/dep-billing.state running
+        publish 0.1.0 200
+        poll => error: service dep-billing already exists
+        file sim/dep-billing.state = running
+        no sim/dep-billing.json
+        """) }
+}
+
+test "a first version that fails leaves no service behind" {
+    provide { std.sys.Host } { assert play("""
+        publish 0.1.0 500
+        poll => failed
+        no sim/dep-billing.json
+        no sim/dep-billing.state
+        app nothing
+        """) }
+}
+
+test "a release that GitHub has no digest for is rejected" {
+    provide { std.sys.Host } { assert play("""
+        publish 0.1.0 200 @no-digest
+        poll => failed: billing_0.1.0.zip has no SHA-256 digest
+        no apps/billing/deployments/1
+        """) }
+}
+
+test "a removed app leaves its data, and picks it up again" {
+    provide { std.sys.Host } { assert play("""
+        publish 0.1.0 200 uploads/a.txt
+        poll => live
+        publish 0.2.0 200
+        poll => live
+        write apps/billing/data/uploads/b.txt mine
+        remove-app => idle
+        app nothing
+        no sim/dep-billing.json
+        no sim/dep-billing-release.json
+        no apps/billing/service
+        no apps/billing/deployments/1
+        no apps/billing/deployments/2
+        no home/state/billing.2.json
+        no home/apps/billing.toml
+        file apps/billing/data/uploads/b.txt = mine
+        config keep = 2
+        poll => live 0.2.0
+        file apps/billing/data/uploads/b.txt = mine
+        file apps/billing/deployments/3/uploads/a.txt = from the zip
+        """) }
+}
+
+test "removing an app with its data leaves nothing to trip over" {
+    provide { std.sys.Host } { assert play("""
+        publish 0.1.0 200 uploads/a.txt
+        poll => live
+        write apps/billing/data/uploads/b.txt mine
+        remove-app --data => idle
+        no apps/billing
+        no home/state/billing.json
+        config keep = 2
+        poll => live 0.1.0
+        no apps/billing/data/uploads/b.txt
+        """) }
+}
+
+test "an interrupted removal can be repeated" {
+    for step in ["stop 1", "remove 1", "remove 2", "unlink 1", "unlink 2", "erase 1", "erase 3", "forget 1"] {
+        provide { std.sys.Host } { assert play("""
+            publish 0.1.0 200
+            poll => live
+            publish 0.2.0 200
+            poll => live
+            fail cut $step
+            remove-app --data => error: cut at
+            reboot
+            holds home/apps/billing.toml acme/billing
+            remove-app --data => idle
+            no apps/billing
+            no home/apps/billing.toml
+            no sim/dep-billing.json
+            """) }
+    }
+}
+
+test "a service that someone else made survives a removal" {
+    provide { std.sys.Host } { assert play("""
+        write sim/dep-billing.state running
+        remove-app => idle
+        file sim/dep-billing.state = running
+        """) }
+}
+
+test "a service's settings hold its secrets but never its password" {
+    provide { std.sys.Host } { assert play("""
+        secret set account hunter2
+        config service.account = "svc"; service.password = "secret:account"
+        publish 0.1.0 200
+        poll => live
+        holds apps/billing/service/dep-billing.json postgres://p&w
+        lacks apps/billing/service/dep-billing.json hunter2
+        """) }
+}
+
+test "a liveness check is the app's choice, and never applies to its migration" {
+    provide { std.sys.Host } { assert play("""
+        publish 0.1.0 200
+        poll => live
+        lacks apps/billing/service/dep-billing.json /live
+        publish 0.2.0 200 @live
+        poll => live
+        holds apps/billing/service/dep-billing.json /live
+        lacks apps/billing/service/dep-billing-release.json /live
+        rollback => live 0.1.0
+        lacks apps/billing/service/dep-billing.json /live
+        """) }
+}
+
+test "the apps folder can't move under a deployed app" {
+    provide { std.sys.Host } { assert play("""
+        write sim/apps-folder first
+        publish 0.1.0 200
+        poll => live 0.1.0
+        write sim/apps-folder second
+        publish 0.2.0 200
+        poll => error: billing is in first/billing; `apps_folder` can't change while dep has apps
+        rollback => error: billing is in first/billing
+        no second
+        write sim/apps-folder first
+        poll => live 0.2.0
+        remove-app --data => idle
+        config keep = 2
+        write sim/apps-folder second
+        poll => live 0.2.0
+        """) }
+}
+
+test "a zip can be checked before it's published" {
+    provide { std.sys.Host } { assert play("""
+        publish 0.1.0 200
+        check sim/billing_0.1.0.zip => fine
+        publish 0.2.0 200 a.txt A.txt
+        check sim/billing_0.2.0.zip => the zip holds A.txt twice
+        publish 0.3.0 200 @no-program
+        check sim/billing_0.3.0.zip => the command `./billing.exe` isn't in the zip
+        write sim/junk.zip junk
+        check sim/junk.zip => can't read the zip
+        """) }
+}
+
+test "a secret that the proxy needs can't be removed" {
+    provide { std.sys.Host } { assert play("""
+        secret set proxy http://me:pw@proxy:8080
+        write home/dep.toml proxy="secret:proxy"
+        secret remove proxy => error: secret `proxy` is still used by dep.toml
+        publish 0.1.0 200
+        poll => live
+        write home/dep.toml prxy="x"
+        publish 0.2.0 200
+        poll => error: home/dep.toml: `prxy` isn't a setting dep knows
+        app 0.1.0
+        """) }
+}
+
+const SAVED_STATE: str = """
+{"schema":5,"next_id":3,"live":{"id":2,"version":"0.2.0"},"history":[{"id":1,"version":"0.1.0"},{"id":2,"version":"0.2.0"}],"volumes":["/v"],"pinned":"0.2.0","in_progress":{"kind":{"Deploy":{"digest":"sha256:1","settings":"a"}},"target":{"id":3,"version":"0.3.0"},"previous":{"id":2,"version":"0.2.0"},"stage":"ApplicationStart","pin":null},"rejected":[{"version":"0.0.9","digest":null,"settings":"a","stage":"ValidateService","reason":"sick"}]}
+"""
+const SAVED_DEPLOYMENT: str = """
+{"id":2,"version":"0.2.0","source":{"tag":"v0.2.0","commit":"c0ffee","asset":"b.zip","digest":"sha256:1","sha256":"1"},"score_sha256":"1","settings_sha256":"1","created":"2026-12-28T00:00:00Z","links":["uploads"],"health":{"path":"/health","port":8080,"scheme":"HTTP"},"health_timeout":60,"service":{"name":"dep-billing","program":"b.exe","arguments":"","folder":"f","logs":"l","env":{"A":"b"},"account":null,"password":null,"automatic":true},"tools":["node@22.1.0"]}
+"""
+
+test "state saved by dep 0.7.0 still loads" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("dep")?
+        defer std.r#test.TempDir.close(move t)?
+        let file = under(t.path(), "saved.json")
+        put(file, SAVED_STATE)?
+        let state = State.load(file)?
+        assert state.in_progress.is_some() && state.rejected.len() == 1 && state.history.len() == 2
+        put(file, SAVED_DEPLOYMENT)?
+        assert load<Deployment>(file)?.service.name == "dep-billing"
+    }
 }

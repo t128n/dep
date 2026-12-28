@@ -25,6 +25,7 @@ pub struct Deployment {
     pub health: Option<Health>
     pub health_timeout: u64
     pub service: Service
+    pub tools: Vec<str> = []
 }
 
 @derive(std.Json)
@@ -48,7 +49,7 @@ pub enum Operation.Kind { Deploy { digest: Option<str>, settings: str }, Rollbac
 @derive(std.Json)
 pub struct Rejection { pub version: str, pub digest: Option<str>, pub settings: str, pub stage: Stage, pub reason: str }
 
-const SCHEMA: u64 = 3
+const SCHEMA: u64 = 5
 
 @derive(std.Json)
 pub struct State {
@@ -57,6 +58,7 @@ pub struct State {
     pub live: Option<Deployment.Ref> = .None
     pub history: Vec<Deployment.Ref> = []
     pub volumes: Vec<str> = []
+    pub folder: Option<str> = .None
     pub pinned: Option<str> = .None
     pub in_progress: Option<Operation> = .None
     pub rejected: Vec<Rejection> = []
@@ -67,6 +69,8 @@ struct State.Version { schema: u64 }
 
 pub fn State.load(path: str) -> State needs { std.sys.Fs } fails { Error } {
     if !exists(path)? { return State {} }
-    if load<State.Version>(path)?.schema != SCHEMA { fail .Server("$path was written by another version of dep") }
+    let schema = load<State.Version>(path)?.schema
+    if schema > SCHEMA { fail .Server("$path was written by a newer dep; install that one again") }
+    if schema < SCHEMA { fail .Server("$path was written by a dep from before its first release; start this server afresh") }
     load<State>(path)?
 }

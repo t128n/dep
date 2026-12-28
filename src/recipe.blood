@@ -1,14 +1,17 @@
 namespace dep
 
 const RELEASE_COMMAND: str = "dep/release-command"
+const TOOLS: str = "dep/tools"
 
 pub struct Recipe {
     pub name: str
     pub command: Vec<str>
     pub env: Map<str, str>
     pub health: Option<Health>
+    pub liveness: Option<Health>
     pub volumes: Map<str, str>
     pub release_command: Vec<str>
+    pub tools: Vec<Tool.Request>
 }
 
 @derive(std.Json)
@@ -37,6 +40,7 @@ struct Score.Container {
     variables: Map<str, std.json.Value> = Map.new()
     volumes: Map<str, Score.Mount> = Map.new()
     readinessProbe: Option<Score.Probe> = .None
+    livenessProbe: Option<Score.Probe> = .None
 }
 
 @derive(std.Json)
@@ -64,9 +68,11 @@ pub fn Recipe.parse(text: str) -> Recipe fails { Error } {
         name: score.metadata.name.clone()
         command
         env: env_of(container)?
-        health: health_of(container)?
+        health: health_of("readinessProbe", container.readinessProbe)?
+        liveness: health_of("livenessProbe", container.livenessProbe)?
         volumes: volumes_of(container, score.resources)?
-        release_command: release_command_of(score.metadata)?
+        release_command: split_command(score.metadata.annotation(RELEASE_COMMAND)?)?
+        tools: tools_of(score.metadata)?
     }
 }
 
@@ -79,10 +85,10 @@ fn env_of(c: Score.Container) -> Map<str, str> fails { Error } {
     env
 }
 
-fn health_of(c: Score.Container) -> Option<Health> fails { Error } {
-    let health = (c.readinessProbe.clone()?).httpGet
+fn health_of(name: str, probe: Option<Score.Probe>) -> Option<Health> fails { Error } {
+    let health = (probe.clone()?).httpGet
     if !health.path.starts_with("/") || health.port == 0 || health.port > 65535 || health.scheme != "HTTP" {
-        fail .Release("readinessProbe.httpGet needs a path like /health and a port, over HTTP")
+        fail .Release("$name.httpGet needs a path like /health and a port, over HTTP")
     }
     .Some(health)
 }
@@ -106,12 +112,22 @@ fn volumes_of(c: Score.Container, resources: Map<str, std.json.Value>) -> Map<st
     volumes
 }
 
-fn release_command_of(m: Score.Metadata) -> Vec<str> fails { Error } {
+fn Score.Metadata.annotation(m: Score.Metadata, key: str) -> str fails { Error } {
+    let .Some(value) = m.annotations.get_cloned(key) else { return "" }
+    value.as_str() ?? fail .Release("the annotation $key must be text; put it in quotes")
+}
+
+fn tools_of(m: Score.Metadata) -> Vec<Tool.Request> fails { Error } {
     for key in m.annotations.keys() {
-        if key.starts_with("dep/") && key != RELEASE_COMMAND { fail .Release("unknown annotation `$key`") }
+        if key.starts_with("dep/") && key != RELEASE_COMMAND && key != TOOLS { fail .Release("unknown annotation `$key`") }
     }
-    let .Some(line) = m.annotations.get_cloned(RELEASE_COMMAND) else { return [] }
-    split_command(line.as_str() ?? fail .Release("the release command must be text"))?
+    let tools: Vec<Tool.Request> = []
+    for word in split_command(m.annotation(TOOLS)?)? {
+        let tool = Tool.Request.parse(word) catch { e => fail e.on_release() }
+        if (tools.any { t => t.name == tool.name }) { fail .Release("`${tool.name}` is listed twice in $TOOLS") }
+        tools.push(tool)
+    }
+    tools
 }
 
 fn yaml_value(doc: yaml.Doc, id: yaml.NodeId) -> std.json.Value fails { Error } {

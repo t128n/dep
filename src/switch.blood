@@ -12,14 +12,12 @@ pub fn Session.enter(mut s: Session, stage: Stage) -> Operation needs { std.sys.
 pub fn Session.switch(mut s: Session) needs { Machine } fails { Error } {
     let op = s.enter(.ApplicationStop)?
     let target = s.app.record(op.target.id)?
-    if op.previous is .Some(previous) { s.app.control(.Stop, s.app.record(previous.id)?.service)? }
-    let _ = s.enter(.ApplicationStart)?
     s.app.control(.Stop, target.service)?
+    let _ = s.enter(.ApplicationStart)?
     s.app.apply(target.service)?
     s.app.control(.Start, target.service) catch { e => fail e.on_release() }
     let _ = s.enter(.ValidateService)?
     s.app.wait_until_healthy(target)?
-    if op.previous is .Some(previous) { s.app.retire(previous.id, op.target.id)? }
 }
 
 pub fn Session.conclude(mut s: Session, result: Result<(), Error>) -> Outcome needs { Machine } fails { Error } {
@@ -29,7 +27,10 @@ pub fn Session.conclude(mut s: Session, result: Result<(), Error>) -> Outcome ne
         s.state.live = .Some(op.target.clone())
         s.state.pinned = op.pin.clone()
         s.state.in_progress = .None
-        if op.kind is .Deploy { .. } { s.state.history.push(op.target.clone()) }
+        if op.kind is .Deploy { .. } {
+            s.state.history.retain { d => d.version != version }
+            s.state.history.push(op.target.clone())
+        }
         s.save()?
         s.app.say("[${op.target.id}] $version is live")
         return .Live { version }
@@ -67,16 +68,8 @@ fn App.restore(a: App, op: Operation) needs { Machine } fails { Error } {
     }
     a.say("restoring ${previous.version} from deployment ${previous.id}")
     let service = a.record(previous.id)?.service
-    a.control(.Stop, service)?
     a.reapply(service)?
     a.control(.Start, service)?
-    a.retire(op.target.id, previous.id)?
-}
-
-fn App.retire(a: App, id: u64, live: u64) needs { Machine } fails { Error } {
-    let old = a.record(id)?.service
-    if is_same_name(old.name, a.record(live)?.service.name) { return }
-    for action in [Service.Action.Stop, .Remove] { a.control(action, old)? }
 }
 
 pub const STEADY: u64 = 5
@@ -124,11 +117,13 @@ pub fn Session.prune(mut s: Session, keep: u64) needs { Machine } fails { Error 
 }
 
 fn App.discard(a: App, id: u64) needs { Machine } {
-    try {
-        let record = a.record_file(id)
-        if exists(record)? { for link in a.record(id)?.links { Windows.unlink(under(a.deployment_folder(id), link))? } }
-        remove_folder(a.deployment_folder(id))?
-        remove_file("${a.deployment_folder(id)}.zip")?
-        remove_file(record)?
-    } catch { e => a.say("can't remove deployment $id yet: ${e.message()}") }
+    a.delete_deployment(id) catch { e => a.say("can't remove deployment $id yet: ${e.message()}") }
+}
+
+pub fn App.delete_deployment(a: App, id: u64) needs { std.sys.Fs, Windows } fails { Error } {
+    let record = a.record_file(id)
+    if exists(record)? { for link in a.record(id)?.links { Windows.unlink(under(a.deployment_folder(id), link))? } }
+    remove_folder(a.deployment_folder(id))?
+    remove_file("${a.deployment_folder(id)}.zip")?
+    remove_file(record)?
 }

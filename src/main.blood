@@ -1,18 +1,13 @@
 namespace dep
 
-const VERSION: str = "0.3.0"
+const VERSION: str = "0.7.0"
 const LOG_LINES: u64 = 50
 
 @derive(cli.Command)
 @cli.Command(name: "dep", about: "Deploys tagged GitHub releases to this Windows server.")
 pub enum Command {
-    @cli.Command(help: "Create and lock down dep's folders")
-    Init
-    @cli.Command(help: "Poll every app until stopped")
-    Run {
-        @cli.Command(positional: true, default: "60", help: "Seconds between polls")
-        seconds: u64
-    }
+    @cli.Command(help: "Install or upgrade dep on this server, and start polling")
+    Install
     @cli.Command(help: "Poll once")
     Poll {
         @cli.Command(positional: true, help: "Defaults to every app")
@@ -30,19 +25,14 @@ pub enum Command {
         @cli.Command(positional: true, help: "Defaults to the newest stable one")
         version: Option<str>
     }
-    @cli.Command(help: "Go back to an earlier deployment and pin it")
+    @cli.Command(help: "Go back to a version still on this server, and pin it")
     Rollback {
         @cli.Command(positional: true)
         app: str
         @cli.Command(positional: true, help: "Defaults to the one before the live one")
-        deployment: Option<u64>
+        version: Option<str>
     }
-    @cli.Command(help: "Stop automatic deploys")
-    Pin {
-        @cli.Command(positional: true)
-        app: str
-    }
-    @cli.Command(help: "Resume automatic deploys")
+    @cli.Command(help: "Follow new releases again after a rollback or a named deploy")
     Unpin {
         @cli.Command(positional: true)
         app: str
@@ -52,21 +42,64 @@ pub enum Command {
         @cli.Command(positional: true)
         app: str
     }
-    @cli.Command(help: "Manage secrets")
+    @cli.Command(help: "Manage encrypted settings such as tokens")
     Secret { action: SecretCommand }
-    @cli.Command(help: "Create a volume from existing data")
-    Import {
+    @cli.Command(help: "Carry runtimes such as node to this server")
+    Tool { action: ToolCommand }
+    @cli.Command(help: "Manage the folders that outlive a deployment")
+    Volume { action: VolumeCommand }
+    @cli.Command(help: "Stop managing an app and delete its service, deployments and settings")
+    Remove {
         @cli.Command(positional: true)
         app: str
-        @cli.Command(positional: true)
-        volume: str
-        @cli.Command(positional: true)
-        folder: str
+        @cli.Command(help: "Also delete its volumes and logs, for good")
+        data: bool
     }
-    @cli.Command(help: "Validate a score.yaml")
+    @cli.Command(help: "Validate a release zip, a score.yaml or a .toml")
     Check {
         @cli.Command(positional: true)
         file: str
+    }
+    @cli.Command(help: "Poll every app until stopped; the service dep does this")
+    Run
+    @cli.Command(help: "Host a service; only Windows starts this")
+    Host {
+        @cli.Command(positional: true)
+        file: str
+    }
+}
+
+@derive(cli.Command)
+pub enum ToolCommand {
+    @cli.Command(help: "On a Windows PC with internet access and mise: pack a tool into a zip")
+    Download {
+        @cli.Command(positional: true, help: "Such as node@22, or any other tool that mise knows")
+        tool: str
+    }
+    @cli.Command(help: "On the server: install a tool from its zip")
+    Install {
+        @cli.Command(positional: true, help: "A name such as node, looked up in this folder, or the path of a zip")
+        tool: str
+    }
+    @cli.Command(help: "Show the installed tools and who uses them")
+    List
+    @cli.Command(help: "Remove a version that no deployment uses")
+    Remove {
+        @cli.Command(positional: true, help: "Such as node@22.11.0")
+        tool: str
+    }
+}
+
+@derive(cli.Command)
+pub enum VolumeCommand {
+    @cli.Command(help: "Fill a new volume with existing data")
+    Import {
+        @cli.Command(positional: true)
+        app: str
+        @cli.Command(positional: true, help: "The resource's name, such as uploads")
+        volume: str
+        @cli.Command(positional: true)
+        folder: str
     }
 }
 
@@ -77,24 +110,34 @@ pub enum SecretCommand {
         @cli.Command(positional: true)
         name: str
     }
+    @cli.Command(help: "Show the secrets' names and who uses them")
+    List
+    @cli.Command(help: "Remove a secret that no app uses")
+    Remove {
+        @cli.Command(positional: true)
+        name: str
+    }
 }
 
-pub fn main() -> u8 needs { Machine, std.sys.Env } {
+pub fn main() -> u8 needs { Machine, Mise } {
     let command = cli.try_parse_env_as<Command>("dep", VERSION) catch { usage => return cli.report(move usage) }
-    execute(command) catch { e => {
-        std.sys.Stdio.eprintln("dep: ${e.message()}")
-        1
-    } }
+    provide { HostSys } {
+        execute(command) catch { e => {
+            std.sys.Stdio.eprintln("dep: ${e.message()}")
+            1
+        } }
+    }
 }
 
 fn print(text: str) needs { std.sys.Stdio } fails { Error } {
     std.sys.Stdio.write_out(text) catch { e => fail Error.from_io(e) }
 }
 
-fn execute(command: Command) -> u8 needs { Machine, std.sys.Env } fails { Error } {
+fn execute(command: Command) -> u8 needs { Machine, Mise, HostSys } fails { Error } {
     match command {
-        .Init => { init()?; 0 }
-        .Run { seconds } => { run(seconds)?; 0 }
+        .Install => { install()?; 0 }
+        .Run => { run(); 0 }
+        .Remove { app, data } => { let a = App.find(app)?; exit_code(a, try locked<Error>(a) { mut s => s.remove(data)? }) }
         .Poll { app } => {
             let code: u8 = 0
             for a in selected(app)? { code = std.num.max(code, exit_code(a, try locked<Error>(a) { mut s => s.poll()? })) }
@@ -111,41 +154,85 @@ fn execute(command: Command) -> u8 needs { Machine, std.sys.Env } fails { Error 
             code
         }
         .Deploy { app, version } => { let a = App.find(app)?; exit_code(a, try locked<Error>(a) { mut s => s.deploy_version(version)? }) }
-        .Rollback { app, deployment } => { let a = App.find(app)?; exit_code(a, try locked<Error>(a) { mut s => s.rollback(deployment)? }) }
-        .Pin { app } => { let a = App.find(app)?; exit_code(a, try locked<Error>(a) { mut s => s.pin()? }) }
+        .Rollback { app, version } => { let a = App.find(app)?; exit_code(a, try locked<Error>(a) { mut s => s.rollback(version)? }) }
         .Unpin { app } => { let a = App.find(app)?; exit_code(a, try locked<Error>(a) { mut s => s.unpin()? }) }
-        .Import { app, volume, folder } => { let a = App.find(app)?; exit_code(a, try locked<Error>(a) { mut s => s.import_volume(volume, folder)? }) }
+        .Volume { action: .Import { app, volume, folder } } => { let a = App.find(app)?; exit_code(a, try locked<Error>(a) { mut s => s.import_volume(volume, folder)? }) }
         .Logs { app } => {
             let lines = read_file(App.find(app)?.log_file())?.lines()
             let from = lines.len() - std.num.min(lines.len(), LOG_LINES)
             print("${std.text.join(lines.slice(from, lines.len()), "\n")}\n")?
             0
         }
-        .Secret { action: .Set { name } } => { set_secret(name)?; 0 }
+        .Host { file } => { load<Service>(file)?.host()?; 0 }
+        .Tool { action } => { run_tool(action)?; 0 }
+        .Secret { action } => { run_secret(action)?; 0 }
         .Check { file } => {
-            let _ = Recipe.parse(read_file(file)?) catch { e => fail .Server("$file: ${e.message()}") }
+            check_file(file) catch { e => fail .Server("$file: ${e.message()}") }
             print("$file is valid\n")?
             0
         }
     }
 }
 
-fn init() needs { Machine, std.sys.Env } fails { Error } {
-    Windows.secure(home(), .None)?
-    for folder in ["apps", "bin", "logs", "secrets", "state"] { make_folder(under(home(), folder))? }
-    if !exists(apps_folder())? { Windows.secure(apps_folder(), .None)? }
+fn run_tool(action: ToolCommand) needs { Machine, Mise } fails { Error } {
+    match action {
+        .Download { tool } => {
+            if !std.sys.host_is_windows() { fail .Server("run this on Windows, so that mise fetches the Windows build") }
+            if std.sys.Env.var("PROCESSOR_ARCHITECTURE") == .Some("ARM64") && std.sys.Env.var("MISE_ARCH") != .Some("x64") {
+                fail .Server("this PC has an ARM processor; set MISE_ARCH=x64 first")
+            }
+            let archive = download_tool(tool, ".")?
+            print("$archive\nsha256 ${file_sha256(under(".", archive))?}\nCopy it to the server and run `dep tool install` there.\n")?
+        }
+        .Install { tool } => print("${install_tool(home(), tool, ".")?.label()} is installed\n")?
+        .List => for t in installed_tools(home())? { print_with_users(t.label(), tool_users(t.label())?)? }
+        .Remove { tool } => remove_tool(home(), tool)?
+    }
 }
 
-fn set_secret(name: str) needs { Machine, std.sys.Env } fails { Error } {
+pub fn check_file(file: str) needs { std.sys.Fs } fails { Error } {
+    if file.ends_with(".zip") { return check_zip(file)? }
+    let text = read_file(file)?
+    if file.ends_with("dep.toml") { let _ = Settings.parse(text)? }
+    else if file.ends_with(".toml") { let _ = Config.parse(text)? }
+    else { let _ = Recipe.parse(text)? }
+}
+
+fn install() needs { Machine } fails { Error } {
+    Windows.secure(home(), .None)?
+    for folder in ["apps", "bin", "logs", "secrets", "service", "state"] { make_folder(under(home(), folder))? }
+    let _ = Settings.load(home())?
+    let folder = under(home(), "service")
+    let bin = under(home(), "bin")
+    let file = under(folder, "dep.json")
+    save(file, Service {
+        name: "dep", program: under(bin, "dep.exe"), arguments: "run", folder: home(), logs: folder
+        env: Map.new(), account: .None, password: .None, automatic: true
+    })?
+    Windows.install(file, bin)?
+    print("dep $VERSION is installed in ${home()} and polling. Add an app with ${under(home(), "apps")}\n")?
+}
+
+fn run_secret(action: SecretCommand) needs { Machine } fails { Error } {
+    match action {
+        .Set { name } => set_secret(home(), name, read_stdin()?)?
+        .List => for name in secret_names(home())? { print_with_users(name, secret_users(name)?)? }
+        .Remove { name } => remove_secret(home(), name)?
+    }
+}
+
+fn print_with_users(name: str, users: Vec<str>) needs { std.sys.Stdio } fails { Error } {
+    print(if users.is_empty() { "$name\n" } else { "$name, used by ${std.text.join(users, ", ")}\n" })?
+}
+
+fn read_stdin() -> str needs { std.sys.Stdio } fails { Error } {
     let input = std.bytes.Bytes.new()
     while (std.sys.Stdio.read_in(mut input) catch { e => fail Error.from_io(e) }) > 0 {}
     let text = input.to_str() catch { std.Malformed { .. } => fail .Server("stdin isn't UTF-8 text") }
-    let value = text.trim_matches("\u{feff}\r\n")
-    if !is_valid_name(name) || value.is_empty() { fail .Server("a secret needs a value, and a name of a-z, 0-9 and `-`") }
-    save_file(under(home(), "secrets/$name"), Windows.encrypt(value)?)?
+    text.trim_matches("\u{feff}\r\n")
 }
 
-fn selected(name: Option<str>) -> Vec<App> needs { std.sys.Env, std.sys.Fs } fails { Error } {
+fn selected(name: Option<str>) -> Vec<App> needs { std.sys.Fs, Windows } fails { Error } {
     if name is .Some(n) { [App.find(n)?] } else { App.all()? }
 }
 
@@ -171,11 +258,16 @@ fn exit_code(a: App, result: Result<Outcome, Error>) -> u8 needs { Machine } {
 }
 
 fn App.describe(a: App) -> str needs { std.sys.Fs } fails { Error } {
-    let state = State.load(a.state_file())?
+    let state = a.state()?
     let out = "${a.name}: nothing live"
     if state.live is .Some(d) { out = "${a.name}: ${d.version} in ${a.deployment_folder(d.id)}, service ${a.record(d.id)?.service.name}" }
     if state.pinned is .Some(version) { out.push(", pinned to $version") }
+    if !(a.config()?.automatic) { out.push(", automatic = false") }
     if state.in_progress is .Some(op) { out.push(", ${op.target.version} in progress at ${op.stage.name()}") }
+    if state.live is .Some(live) {
+        let others = [d.version.clone() for d in state.history if d.id != live.id]
+        if !others.is_empty() { out.push("\n  can roll back to ${std.text.join(others, ", ")}") }
+    }
     for r in state.rejected { out.push("\n  rejected ${r.version} at ${r.stage.name()}: ${r.reason}") }
     "$out\n"
 }
@@ -187,11 +279,15 @@ pub fn backoff_seconds(failures: u64) -> u64 {
     if failures == 0 { 0 } else { 60 * std.num.min(15, 1 << std.num.min(failures - 1, 4)) }
 }
 
-fn run(seconds: u64) needs { Machine, std.sys.Env } fails { Error } {
-    if seconds < 10 || seconds > ONE_DAY { fail .Server("the interval must be 10 to $ONE_DAY seconds") }
-    let _ = (try print("dep $VERSION polling every $seconds seconds\n")).ok()
+fn run() needs { Machine } {
+    let _ = (try print("dep $VERSION is polling\n")).ok()
+    let settings = Settings {}
     let backoffs: Map<str, Backoff> = Map.new()
     while true {
+        settings = Settings.load(home()) catch { e => {
+            std.sys.Stdio.eprintln("dep: ${e.message()}")
+            settings.clone()
+        } }
         let apps = App.all() catch { e => {
             std.sys.Stdio.eprintln("dep: ${e.message()}")
             []
@@ -204,11 +300,11 @@ fn run(seconds: u64) needs { Machine, std.sys.Env } fails { Error } {
             let pause = if code != 0 && a.is_mid_operation() { 10 } else { backoff_seconds(failures) }
             backoffs.insert(a.name.clone(), Backoff { failures, until: std.sys.Clock.now() + pause * NANOSECONDS })
         }
-        std.sys.Clock.sleep(std.time.seconds(seconds.to_i64()))
+        std.sys.Clock.sleep(std.time.seconds(settings.poll_seconds.to_i64()))
     }
 }
 
 fn App.is_mid_operation(a: App) -> bool needs { std.sys.Fs } {
-    let state = (try State.load(a.state_file())).ok() ?? return false
+    let state = (try a.state()).ok() ?? return false
     state.in_progress.is_some()
 }

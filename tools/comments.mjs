@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import { pathToFileURL } from 'node:url'
 
-const SLASH = /\.(blood|go|js|mjs)$/
+const SLASH = /\.(blood|c|go|js|mjs)$/
 const HASH = /\.(ps1|sh|ya?ml|blood)$/
 const URL = /https?:\/\/\S/
 const DIRECTIVE = /^\s*(#!|#Requires\b|\/\/go:)/

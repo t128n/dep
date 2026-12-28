@@ -1,12 +1,17 @@
 namespace dep
 
 pub service Windows default Windows.PowerShell {
+    fn home() -> str;
     fn secure(path: str, readers: Option<str>) fails { Error };
     fn grant(path: str, group: str) fails { Error };
+    fn share(path: str) fails { Error };
     fn link(path: str, target: str) fails { Error };
     fn unlink(path: str) fails { Error };
     fn encrypt(text: str) -> str fails { Error };
     fn decrypt(text: str) -> str fails { Error };
+    fn erase(path: str) fails { Error };
+    fn install(settings: str, bin: str) fails { Error };
+    fn forget(group: str) fails { Error };
     fn control(app: App, action: Service.Action, service: Service) fails { Error };
     fn status(app: App, service: Service) -> Service.Status fails { Error };
 }
@@ -14,7 +19,6 @@ pub service Windows default Windows.PowerShell {
 @derive(std.Json)
 pub struct Service {
     pub name: str
-    pub manager: Service.Manager
     pub program: str
     pub arguments: str
     pub folder: str
@@ -23,11 +27,13 @@ pub struct Service {
     pub account: Option<str>
     pub password: Option<str>
     pub automatic: bool
+    pub liveness: Option<Health> = .None
+    pub start_timeout: u64 = 60
 }
 
-@derive(std.Json, Eq, Copy)
-@std.Json(rename_all: "lowercase")
-pub enum Service.Manager { Winsw, Nssm, Native }
+pub fn App.unknown_service(a: App) -> Service {
+    Service { name: a.group(), program: "", arguments: "", folder: a.folder.clone(), logs: a.logs(), env: Map.new(), account: .None, password: .None, automatic: true }
+}
 
 @derive(std.Json, Eq, Copy)
 @std.Json(rename_all: "lowercase")
@@ -53,16 +59,19 @@ pub fn App.control(a: App, action: Service.Action, s: Service) needs { Windows }
     Windows.control(a, action, Service { password: .None, ..s.clone() })?
 }
 
-pub fn App.apply(a: App, s: Service) needs { std.sys.Fs, Windows } fails { Error } {
-    Windows.control(a, .Apply, Service { password: a.reveal_option(s.password)?, ..s.clone() })?
-}
+pub fn App.apply(a: App, s: Service) needs { std.sys.Fs, Windows } fails { Error } { a.install(s, a.reveal_option(s.password)?)? }
 
 pub fn App.reapply(a: App, s: Service) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, Windows } fails { Error } {
-    let password = a.reveal_option(s.password) catch { e => {
+    a.install(s, a.reveal_option(s.password) catch { e => {
         a.say("${e.message()}; trying the password Windows has for ${s.name}")
         .None
-    } }
-    Windows.control(a, .Apply, Service { password, ..s.clone() })?
+    } })?
+}
+
+fn App.install(a: App, s: Service, password: Option<str>) needs { std.sys.Fs, Windows } fails { Error } {
+    make_folder(a.service_folder())?
+    save(under(a.service_folder(), "${s.name}.json"), Service { password: .None, ..s.clone() })?
+    Windows.control(a, .Apply, Service { password: password.clone(), ..s.clone() })?
 }
 
 pub fn App.check_service(a: App, s: Service) needs { std.sys.Fs, Windows } fails { Error } {

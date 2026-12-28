@@ -1,42 +1,43 @@
-# Publish releases for dep
+# What a release must look like
 
-The shared workflow builds a Go or npm repository on Windows, zips it with a recipe and publishes the release. First allow its use here: **Settings → Actions → General → Access → Accessible from repositories owned by the user**.
+dep runs what a release brings, and doesn't care how it was built.
+
+- **A published GitHub release** with a semver tag such as `v1.4.0`. A prerelease is only deployed by name.
+- **One zip** with the name from the app's settings, such as `billing-1.4.0-windows-x64.zip`. GitHub adds its SHA-256.
+- **`score.yaml` at the top of the zip**, which [says how to run the app](../README.md#the-recipe).
+- **Everything the app needs**, packages included. Only the runtimes named in `dep/tools` come from the server.
+- **No links or unsafe paths**, no two paths that differ only in case, and at most 1 GiB, zipped or per file.
+
+Check a zip before you publish it. This works on any Windows PC:
+
+```powershell
+dep check billing-1.4.0-windows-x64.zip
+```
+
+## Node.js
+
+Build on Windows x64, because packages with native code install files for one platform. Use the same major version of Node as in `dep/tools`.
 
 ```yaml
 on:
   push:
-    tags: ["v[0-9]+.[0-9]+.[0-9]+"]
+    tags: ["v*"]
 permissions: { contents: write }
 jobs:
   release:
-    uses: t128n/deploy/.github/workflows/release-app.yml@main   # pin a commit SHA
-    with: { app: billing, tag: "${{ github.ref_name }}" }
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: npm ci
+      - run: npm run build
+      - run: npm prune --omit=dev
+      - run: Compress-Archive dist, node_modules, package.json, score.yaml "billing-$($env:GITHUB_REF_NAME.TrimStart('v'))-windows-x64.zip"
+      - run: gh release create $env:GITHUB_REF_NAME (Get-Item *.zip) --verify-tag --generate-notes
+        env: { GH_TOKEN: "${{ github.token }}" }
 ```
 
-A repository without a `score.yaml` gets a minimal one:
+## Go
 
-| Found | Build | Start |
-|---|---|---|
-| `mise.toml` with a `build` task | `mise run build`, which must fill `dist/` | your `score.yaml` |
-| `go.mod` | `go build` for Windows, without cgo | `./billing.exe` |
-| `package-lock.json` | `npm ci`, `npm run build`, `npm prune` | `scripts.start`, if it's `node <file>` |
-
-npm apps carry the Node they were built with. The workflow doesn't install mise, so call the `pack` action from your own job for it.
-
-[Sweet Release](https://github.com/chattocorp/sweet-release) turns change notes into versions and tags, and merging its release PR then deploys the app. Its tags don't start other workflows by default, so publish in the same run. It had no license file in December 2026; clear that before company use.
-
-```yaml
-jobs:
-  tag:   # after your check job, on pushes to main
-    permissions: { contents: write }
-    uses: chattocorp/sweet-release/.github/workflows/tag.yml@<commit-sha>
-  release:
-    needs: tag
-    if: needs.tag.outputs.tags != '[]'
-    strategy: { matrix: { release: "${{ fromJSON(needs.tag.outputs.tags) }}" } }
-    permissions: { contents: write }
-    uses: t128n/deploy/.github/workflows/release-app.yml@main
-    with: { app: billing, tag: "${{ matrix.release.tag }}", ref: "${{ matrix.release.commit }}" }
-```
-
-A `ghe.com` tenant can't see this repository. Copy it into the tenant and change `t128n/deploy` in the workflows. This is untested.
+Packages are compiled in, so the zip only needs the program and `score.yaml`. `GOOS=windows go build` works on any system.
