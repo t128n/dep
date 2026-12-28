@@ -25,7 +25,7 @@ blood check --all-errors && blood lint src tests && blood test
 node tools/comments.mjs
 node --test tools/comments.test.mjs
 blood test -k explore --seeds 0:1000          # random deployments, crashes and rollbacks
-blood test -k "a second crash" --seeds 0:40   # every pair of crashes, about 10 minutes
+blood test -k "a second crash" --seeds 0:80   # every pair of crashes, about 10 minutes
 ```
 
 A comment is only allowed on a line with a URL. [How dep works](docs/design.md) holds the reasons that code can't show, what the tests prove, and where a new feature belongs.

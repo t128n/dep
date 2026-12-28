@@ -103,14 +103,20 @@ function Set-Recovery($name) {
   Invoke-Tool sc.exe failure $name reset= 3600 actions= restart/10000/restart/30000/restart/60000
   Invoke-Tool sc.exe failureflag $name 1
 }
-function Set-Command($command, $create) {
+function Assert-Accepted($r) {
+  if ($r.ReturnValue -ne 0) { throw "Windows refused service $($s.name) for $account with code $($r.ReturnValue)" }
+}
+function Set-Command($command) {
+  if (-not (Find-Own)) {
+    Assert-Accepted (Invoke-CimMethod -ClassName Win32_Service -MethodName Create -Arguments @{
+      Name = $s.name; DisplayName = $s.name; PathName = $command; ServiceType = [byte]16; ErrorControl = [byte]1; StartMode = 'Disabled'; DesktopInteract = $false
+    })
+  }
+  $own = Find-Own
   $a = @{ PathName = $command; StartMode = $(if ($s.automatic) { 'Automatic' } else { 'Manual' }); StartName = $account }
   if ($s.password) { $a.StartPassword = $s.password } elseif ($account -like 'NT *') { $a.StartPassword = '' }
-  elseif (-not $create -and (Sid (Find-Own).StartName) -eq (Sid $account)) { $a.Remove('StartName') }
-  $r = if ($create) {
-    Invoke-CimMethod -ClassName Win32_Service -MethodName Create -Arguments ($a + @{ Name = $s.name; DisplayName = $s.name; ServiceType = [byte]16; ErrorControl = [byte]1; DesktopInteract = $false })
-  } else { Invoke-CimMethod -InputObject (Find-Own) -MethodName Change -Arguments $a }
-  if ($r.ReturnValue -ne 0) { throw "Windows refused service $($s.name) for $account with code $($r.ReturnValue)" }
+  elseif ($own.StartName -ne 'LocalSystem' -and (Sid $own.StartName) -eq (Sid $account)) { $a.Remove('StartName') }
+  Assert-Accepted (Invoke-CimMethod -InputObject $own -MethodName Change -Arguments $a)
 }
 function Grant-LogonRight($sid) {
   $f = "$($in.target)\rights.inf"
@@ -139,13 +145,10 @@ function Install-Service {
   $account = Get-Account
   if ($s.account) { Grant-LogonRight (Sid $account) }
   $program = "$($in.path)\$($s.name)"
-  $command = "`"$program.exe`" host `"$program.json`""
-  if (-not (Find-Own)) { Set-Command $command $true }
-  $sid = Sid $account
-
   [void](Get-Group)
   Copy-Program "$($in.target)\dep.exe" "$program.exe"
-  Set-Command $command $false
+  Set-Command "`"$program.exe`" host `"$program.json`""
+  $sid = Sid $account
   if ($account.EndsWith('$')) { Invoke-Tool sc.exe managedaccount $s.name true }
   if ($s.automatic) { Set-Recovery $s.name }
 
