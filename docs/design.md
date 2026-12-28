@@ -79,6 +79,10 @@ Breaking one of these can lose data, leak a secret or leave an app down.
 - PowerShell gets its input as base64 JSON, so no value is parsed as code or changed by the code page.
 - `secedit` works in dep's own folder, because others can write to the shared temporary one.
 
+## Random deployments
+
+`tests/explore_tests.blood` plays random releases, commands, failures and power cuts, and checks after each one that the saved state matches what runs, that a live app is healthy, and that its data is still there. A failure prints its seed and every step. Repeat it with `blood test -k explore --seed <seed>`.
+
 ## Deployment tests
 
 `tests/harness.blood` replaces Windows and GitHub. A test is a script with one step per line, and `=> text` checks how the outcome starts.

@@ -1,11 +1,14 @@
-# What a release must look like
+---
+title: Publish a release
+description: What a release must look like, with pipelines for Node.js and Go.
+---
 
-dep runs what a release brings, and doesn't care how it was built.
+dep runs what a release brings, and doesn't care how you built it.
 
 - **A published GitHub release** with a semver tag such as `v1.4.0`. A prerelease is only deployed by name.
-- **One zip** with the name from the app's settings, such as `billing-1.4.0-windows-x64.zip`. GitHub adds its SHA-256.
-- **`score.yaml` at the top of the zip**, which [says how to run the app](../README.md#the-recipe).
-- **Everything the app needs**, packages included. Only the runtimes named in `dep/tools` come from the server.
+- **One zip** with the name from the app's settings, such as `billing-1.4.0-windows-x64.zip`. GitHub adds its SHA-256, and dep refuses a download that doesn't match.
+- **`score.yaml` at the top of the zip.**
+- **Everything the app needs**, packages included. Only the [runtimes](../runtimes/) named in `dep/tools` come from the server.
 - **No links or unsafe paths**, no two paths that differ only in case, and at most 1 GiB, zipped or per file.
 
 Check a zip before you publish it. This works on any Windows PC:
