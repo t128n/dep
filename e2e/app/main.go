@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/user"
 	"path/filepath"
+	"sync/atomic"
 )
 
 var version, mode string
@@ -22,8 +23,11 @@ func write(name string) error { return os.WriteFile(name, []byte(version+" by "+
 
 func serve() {
 	folder := filepath.Dir(os.Args[0])
+	var frozen atomic.Bool
 	answers := map[string]func() any{
 		"/version": func() any { return version },
+		"/pid":     func() any { return os.Getpid() },
+		"/freeze":  func() any { frozen.Store(true); return "frozen" },
 		"/who":     func() any { return who() },
 		"/secret":  func() any { return os.Getenv("DB") },
 		"/upload":  func() any { return write(filepath.Join(folder, "uploads", version+".txt")) },
@@ -32,6 +36,11 @@ func serve() {
 	for path, answer := range answers {
 		http.HandleFunc(path, func(w http.ResponseWriter, _ *http.Request) { fmt.Fprint(w, answer()) })
 	}
+	http.HandleFunc("/live", func(w http.ResponseWriter, _ *http.Request) {
+		if frozen.Load() {
+			select {}
+		}
+	})
 	http.HandleFunc("/health", func(w http.ResponseWriter, _ *http.Request) {
 		if mode == "sick" {
 			w.WriteHeader(500)

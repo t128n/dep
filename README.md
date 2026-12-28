@@ -84,7 +84,15 @@ The next poll deploys the newest stable release. Later edits take effect at the 
 | `resources.<name>.path` | `C:\apps\<app>\data\<name>` | Where a volume lives; ordinary users must not be able to write to the folder around it |
 | `service.account`, `service.password` | an account of its own | Such as `ACME\\svc-billing`; leave the password out for a gMSA |
 
-Administrator accounts are refused, but membership through nested domain groups isn't detected. dep never takes over a service it didn't create.
+To run an app as an account you choose, save its password with `dep secret set svc-billing`, add this to the app's settings, and run `dep deploy billing`:
+
+```toml
+[service]
+account  = "ACME\\svc-billing"     # a local account: ".\\svc-billing"
+password = "secret:svc-billing"     # leave out for a gMSA such as ACME\\svc-billing$
+```
+
+dep gives the account the right to log on as a service, and access to the app's folder. Administrator accounts are refused, but membership through nested domain groups isn't detected. dep never takes over a service it didn't create.
 
 ## The recipe
 
@@ -113,7 +121,8 @@ resources:
 - **`dep/release-command`** runs before the old version stops, as a one-time service with an account of its own. Make it safe to repeat.
 - **`dep/tools`** names runtimes from the server, separated by spaces.
 - **To stop the app**, dep sends Ctrl+C and waits 20 seconds before ending it and everything it started.
-- **An app that ends by itself** is restarted, whatever its exit code.
+- **An app that ends by itself** is always restarted, whatever its exit code: after 10 seconds, then 30, then every 60.
+- **An app that hangs** is only noticed with a `livenessProbe`, which is optional and looks like the `readinessProbe`. After three failed checks in a row, 10 seconds apart, the app is restarted. Give it a path that only fails when a restart helps, not when a database is down.
 - **Without a `readinessProbe`**, an app is healthy once its service has run for 5 seconds.
 
 ### Runtimes

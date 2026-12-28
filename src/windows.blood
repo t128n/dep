@@ -26,6 +26,8 @@ pub struct Service {
     pub account: Option<str>
     pub password: Option<str>
     pub automatic: bool
+    pub liveness: Option<Health> = .None
+    pub start_timeout: u64 = 60
 }
 
 pub fn App.unknown_service(a: App) -> Service {

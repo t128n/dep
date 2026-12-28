@@ -4,13 +4,18 @@
 #endif
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include <winhttp.h>
 
 #define LOG_LIMIT (10 * 1024 * 1024)
 #define GRACE_MS 20000
+#define PROBE_EVERY_MS 10000
+#define PROBE_TIMEOUT_MS 5000
+#define PROBE_FAILURES 3
 
 static struct {
   WCHAR *name, *command, *folder, *log, *old_log;
-  int must_stay;
+  WCHAR *live_path;
+  int live_port, start_seconds, must_stay;
   SERVICE_STATUS_HANDLE service;
   HANDLE stop;
 } host;
@@ -87,6 +92,40 @@ static DWORD start(HANDLE job, PROCESS_INFORMATION *app, HANDLE *copier) {
   return 0;
 }
 
+static int is_alive(void) {
+  DWORD status = 0, size = sizeof status, never = WINHTTP_DISABLE_REDIRECTS, limit = PROBE_TIMEOUT_MS;
+  HINTERNET session = WinHttpOpen(L"dep", WINHTTP_ACCESS_TYPE_NO_PROXY, NULL, NULL, 0);
+  HINTERNET server = WinHttpConnect(session, L"127.0.0.1", (INTERNET_PORT)host.live_port, 0);
+  HINTERNET request = WinHttpOpenRequest(server, L"GET", host.live_path, NULL, NULL, NULL, 0);
+  WinHttpSetTimeouts(request, PROBE_TIMEOUT_MS, PROBE_TIMEOUT_MS, PROBE_TIMEOUT_MS, PROBE_TIMEOUT_MS);
+  WinHttpSetOption(request, WINHTTP_OPTION_RECEIVE_RESPONSE_TIMEOUT, &limit, sizeof limit);
+  WinHttpSetOption(request, WINHTTP_OPTION_DISABLE_FEATURE, &never, sizeof never);
+  if (WinHttpSendRequest(request, NULL, 0, NULL, 0, 0, 0) && WinHttpReceiveResponse(request, NULL))
+    WinHttpQueryHeaders(request, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, NULL, &status, &size, NULL);
+  if (request) WinHttpCloseHandle(request);
+  if (server) WinHttpCloseHandle(server);
+  if (session) WinHttpCloseHandle(session);
+  return status >= 200 && status < 400;
+}
+
+static DWORD WINAPI check_liveness(void *hung) {
+  ULONGLONG started = GetTickCount64();
+  for (int failures = 0, was_alive = 0; failures < PROBE_FAILURES;) {
+    Sleep(PROBE_EVERY_MS);
+    if (is_alive()) { was_alive = 1; failures = 0; }
+    else if (was_alive || GetTickCount64() - started >= host.start_seconds * 1000ULL) failures++;
+  }
+  SetEvent(hung);
+  return 0;
+}
+
+static void note(const char *text) {
+  DWORD put;
+  HANDLE log = open_log();
+  WriteFile(log, text, lstrlenA(text), &put, NULL);
+  CloseHandle(log);
+}
+
 static void WINAPI service_main(DWORD count, WCHAR **words) {
   (void)count; (void)words;
   host.stop = CreateEventW(NULL, TRUE, FALSE, NULL);
@@ -104,28 +143,36 @@ static void WINAPI service_main(DWORD count, WCHAR **words) {
   if (error) { report(SERVICE_STOPPED, error, 0); return; }
   report(SERVICE_RUNNING, 0, 0);
 
-  HANDLE either[] = { app.hProcess, host.stop };
-  int is_asked = WaitForMultipleObjects(2, either, FALSE, INFINITE) != WAIT_OBJECT_0;
-  if (is_asked) {
+  enum { ENDED, ASKED, HUNG };
+  HANDLE events[] = { app.hProcess, host.stop, CreateEventW(NULL, TRUE, FALSE, NULL) };
+  if (host.live_port) CreateThread(NULL, 0, check_liveness, events[HUNG], 0, NULL);
+  DWORD outcome = WaitForMultipleObjects(3, events, FALSE, INFINITE) - WAIT_OBJECT_0;
+  if (outcome != ENDED) {
     GenerateConsoleCtrlEvent(CTRL_C_EVENT, 0);
     WaitForSingleObject(app.hProcess, GRACE_MS);
   }
   GetExitCodeProcess(app.hProcess, &code);
   TerminateJobObject(job, 1);
   WaitForSingleObject(copier, 5000);
-  if (is_asked) report(SERVICE_STOPPED, 0, 0);
+  if (outcome == HUNG) note("dep: the livenessProbe failed 3 times in a row, so the app is restarted\r\n");
+  if (WaitForSingleObject(host.stop, 0) == WAIT_OBJECT_0) report(SERVICE_STOPPED, 0, 0);
+  else if (outcome == HUNG) report(SERVICE_STOPPED, ERROR_TIMEOUT, 0);
   else if (code) report(SERVICE_STOPPED, ERROR_SERVICE_SPECIFIC_ERROR, code);
   else report(SERVICE_STOPPED, host.must_stay ? ERROR_PROCESS_ABORTED : 0, 0);
 }
 
 int dep_host(const char *name, size_t name_size, const char *command, size_t command_size, const char *folder, size_t folder_size,
-             const char *env, size_t env_size, const char *log, size_t log_size, int must_stay) {
+             const char *env, size_t env_size, const char *log, size_t log_size,
+             const char *live_path, size_t live_path_size, int live_port, int start_seconds, int must_stay) {
   host.name = wide(name, name_size);
   host.command = wide(command, command_size);
   host.folder = wide(folder, folder_size);
   host.log = wide(log, log_size);
   host.old_log = wide(log, log_size);
   lstrcatW(host.old_log, L".1");
+  host.live_path = wide(live_path, live_path_size);
+  host.live_port = live_port;
+  host.start_seconds = start_seconds;
   host.must_stay = must_stay;
   for (WCHAR *entry = wide(env, env_size); *entry; entry += lstrlenW(entry) + 1) {
     WCHAR *value = entry;
@@ -141,9 +188,11 @@ int dep_host(const char *name, size_t name_size, const char *command, size_t com
 #else
 #include <stddef.h>
 int dep_host(const char *name, size_t name_size, const char *command, size_t command_size, const char *folder, size_t folder_size,
-             const char *env, size_t env_size, const char *log, size_t log_size, int must_stay) {
+             const char *env, size_t env_size, const char *log, size_t log_size,
+             const char *live_path, size_t live_path_size, int live_port, int start_seconds, int must_stay) {
   (void)name; (void)name_size; (void)command; (void)command_size; (void)folder; (void)folder_size;
   (void)env; (void)env_size; (void)log; (void)log_size; (void)must_stay;
+  (void)live_path; (void)live_path_size; (void)live_port; (void)start_seconds;
   return -1;
 }
 #endif

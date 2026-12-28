@@ -67,6 +67,11 @@ try {
   Check 'the migration has another account' (Get-Content "$demo\data\_app\migrated.txt") '0.1.0 by NT SERVICE\dep-demo-release'
   Check 'the rest of the app is read-only' (Get-Page stray) 'true'
   Check 'nothing new' (Invoke-Dep poll demo) 0
+  $before = Get-Page pid
+  $null = Get-Page freeze
+  Wait-For 'a frozen app is restarted' { $now = Get-Page pid; $now -and $now -ne $before }
+  taskkill.exe /F /PID (Get-Page pid) | Out-Host
+  Wait-For 'a killed app is restarted' { Get-Page pid }
   Check 'polling used the ETag' (Test-Path "$sim\not-modified.txt") 'True'
   Set-Content "$root\dep.toml" 'proxy = "http://127.0.0.1:3199"'
   foreach ($mode in 'sick', 'crash', 'bad-migration') {

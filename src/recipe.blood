@@ -8,6 +8,7 @@ pub struct Recipe {
     pub command: Vec<str>
     pub env: Map<str, str>
     pub health: Option<Health>
+    pub liveness: Option<Health>
     pub volumes: Map<str, str>
     pub release_command: Vec<str>
     pub tools: Vec<Tool.Request>
@@ -39,6 +40,7 @@ struct Score.Container {
     variables: Map<str, std.json.Value> = Map.new()
     volumes: Map<str, Score.Mount> = Map.new()
     readinessProbe: Option<Score.Probe> = .None
+    livenessProbe: Option<Score.Probe> = .None
 }
 
 @derive(std.Json)
@@ -66,7 +68,8 @@ pub fn Recipe.parse(text: str) -> Recipe fails { Error } {
         name: score.metadata.name.clone()
         command
         env: env_of(container)?
-        health: health_of(container)?
+        health: health_of("readinessProbe", container.readinessProbe)?
+        liveness: health_of("livenessProbe", container.livenessProbe)?
         volumes: volumes_of(container, score.resources)?
         release_command: split_command(score.metadata.annotation(RELEASE_COMMAND)?)?
         tools: tools_of(score.metadata)?
@@ -82,10 +85,10 @@ fn env_of(c: Score.Container) -> Map<str, str> fails { Error } {
     env
 }
 
-fn health_of(c: Score.Container) -> Option<Health> fails { Error } {
-    let health = (c.readinessProbe.clone()?).httpGet
+fn health_of(name: str, probe: Option<Score.Probe>) -> Option<Health> fails { Error } {
+    let health = (probe.clone()?).httpGet
     if !health.path.starts_with("/") || health.port == 0 || health.port > 65535 || health.scheme != "HTTP" {
-        fail .Release("readinessProbe.httpGet needs a path like /health and a port, over HTTP")
+        fail .Release("$name.httpGet needs a path like /health and a port, over HTTP")
     }
     .Some(health)
 }

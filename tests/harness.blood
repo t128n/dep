@@ -160,7 +160,7 @@ fn publish(sim: str, words: Vec<str>) needs { std.sys.Fs } fails { Error } {
     let bundle = zip.Archive.new()
     let command = if words.contains("@node") { "[node, server.js]" } else { "[./billing.exe]" }
     let recipe = if words.contains("@no-migration") { RECIPE.replace(", annotations: {dep/release-command: './migrate.exe up'}", "") } else { RECIPE }
-    bundle.put("score.yaml", recipe.replace("[./billing.exe]", command).replace("migrate.exe up'", if words.contains("@node") { "migrate.exe up', dep/tools: node@22" } else { "migrate.exe up'" }), .Deflated) catch { e => fail .Server("can't build the zip: $e") }
+    bundle.put("score.yaml", recipe.replace("[./billing.exe]", command).replace("    readinessProbe:", if words.contains("@live") { "    livenessProbe: {httpGet: {path: /live, port: 8080}}\n    readinessProbe:" } else { "    readinessProbe:" }).replace("migrate.exe up'", if words.contains("@node") { "migrate.exe up', dep/tools: node@22" } else { "migrate.exe up'" }), .Deflated) catch { e => fail .Server("can't build the zip: $e") }
     let programs: Vec<str> = if words.contains("@no-program") { ["migrate.exe"] } else { ["billing.exe", "migrate.exe"] }
     for exe in programs { bundle.put(exe, version, .Deflated) catch { e => fail .Server("can't build the zip: $e") } }
     bundle.put("http-status", words[2], .Stored) catch { e => fail .Server("can't build the zip: $e") }

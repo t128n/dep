@@ -58,6 +58,8 @@ Breaking one of these can lose data, leak a secret or leave an app down.
 - Each service runs its own copy of `dep.exe`. Windows locks a running program, so a shared one would block upgrades.
 - The host runs as the app's account, so it can do nothing that the app can't.
 - An app is started suspended and put in a job first, so nothing it starts can outlive its service.
+- The host counts failed liveness checks only after the first good one, or after `health_timeout`. Otherwise it would restart an app that starts slowly, over and over.
+- A hung app stops with an error, so Windows restarts it like one that crashed.
 - The host catches Ctrl+C in a handler instead of ignoring it, because the app would inherit ignoring it.
 - A service keeps its name for good. Only what it runs changes, and only while it's stopped.
 - An app counts as healthy only while its service runs. Another program on the port could answer for it.

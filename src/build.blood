@@ -64,6 +64,7 @@ fn App.service(a: App, config: Config, recipe: Recipe, folder: str, tools: Vec<T
     Service {
         name: a.group(), program: "", arguments: "", folder: folder.clone(), logs: a.logs(), env
         account: config.service.account.clone(), password: config.service.password.clone(), automatic: true
+        liveness: recipe.liveness.clone(), start_timeout: config.health_timeout
     }.running(folder, recipe.command, tools)?
 }
 
@@ -93,7 +94,7 @@ fn find_program(folder: str, program: str, tools: Vec<Tool>) -> str needs { std.
 }
 
 fn App.run_release_command(a: App, like: Service, timeout: u64) needs { Machine } fails { Error } {
-    let once = Service { name: a.release_service(), automatic: false, ..like.clone() }
+    let once = Service { name: a.release_service(), automatic: false, liveness: .None, ..like.clone() }
     a.control(.Stop, once)?
     a.apply(once)?
     a.control(.Start, once)?

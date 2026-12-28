@@ -34,7 +34,9 @@ test "the recipe refuses what it can't honour" {
     let two = "resources: {a: {type: volume}, b: {type: volume}}"
     let cases: Vec<(str, str, str)> = [
         ("", "", "fine")
-        ("livenessProbe: {}", "", "`livenessProbe` isn't a setting dep knows")
+        ("startupProbe: {}", "", "`startupProbe` isn't a setting dep knows")
+        ("livenessProbe: {httpGet: {path: /live, port: 80}}", "", "fine")
+        ("livenessProbe: {httpGet: {path: live, port: 80}}", "", "livenessProbe.httpGet needs a path like /health and a port, over HTTP")
         ("resources: {limits: {cpu: '1'}}", "", "`resources` isn't a setting dep knows")
         ("variables: {PORT: 8080}", "", "the variable PORT must be text; put it in quotes")
         ("readinessProbe: {httpGet: {path: health, port: 80}}", "", "readinessProbe.httpGet needs a path like /health and a port, over HTTP")

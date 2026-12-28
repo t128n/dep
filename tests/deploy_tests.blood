@@ -671,6 +671,20 @@ test "a service's settings hold its secrets but never its password" {
         """) }
 }
 
+test "a liveness check is the app's choice, and never applies to its migration" {
+    provide { std.sys.Host } { assert play("""
+        publish 0.1.0 200
+        poll => live
+        lacks apps/billing/service/dep-billing.json /live
+        publish 0.2.0 200 @live
+        poll => live
+        holds apps/billing/service/dep-billing.json /live
+        lacks apps/billing/service/dep-billing-release.json /live
+        rollback => live 0.1.0
+        lacks apps/billing/service/dep-billing.json /live
+        """) }
+}
+
 test "a zip can be checked before it's published" {
     provide { std.sys.Host } { assert play("""
         publish 0.1.0 200

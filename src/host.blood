@@ -1,13 +1,17 @@
 namespace dep
 
 extern service HostSys {
-    fn host(name: [u8], command: [u8], folder: [u8], env: [u8], log: [u8], must_stay: i32) -> i32 = "dep_host";
+    fn host(name: [u8], command: [u8], folder: [u8], env: [u8], log: [u8], live_path: [u8], live_port: i32, start_seconds: i32, must_stay: i32) -> i32 = "dep_host";
 }
 
 pub fn Service.host(s: Service) needs { HostSys } fails { Error } {
     let env = ""
     for (key, value) in s.env.entries() { env.push("$key=$value\0") }
     let command = "${std.sys.win_quote_arg(s.program)} ${s.arguments}"
-    let code = HostSys.host(s.name, command, s.folder, env, under(s.logs, "${s.name}.log"), if s.automatic { 1 } else { 0 })
+    let live = s.liveness ?? Health { path: "", port: 0 }
+    let code = HostSys.host(
+        s.name, command, s.folder, env, under(s.logs, "${s.name}.log")
+        live.path, live.port.to_i32(), s.start_timeout.to_i32(), if s.automatic { 1 } else { 0 }
+    )
     if code != 0 { fail .Server("only Windows starts this command (code $code)") }
 }
