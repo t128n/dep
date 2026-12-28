@@ -112,6 +112,10 @@ try {
   Set-App demo
   Check 'unpin' (Invoke-Dep unpin demo) 0
   Deploy 0.6.0
+  $switch = Select-String -Path "$root\logs\demo.log" -Pattern '^(\S+) .*(ApplicationStop 0.6.0|0.6.0 is live)' | ForEach-Object { [datetime]$_.Matches[0].Groups[1].Value }
+  $seconds = ($switch[-1] - $switch[0]).TotalSeconds
+  Write-Host "the switch took $seconds seconds"
+  Check 'a switch takes seconds' ($seconds -lt 10) 'True'
   Set-App demo "account = `"$env:COMPUTERNAME\\$env:USERNAME`"`npassword = `"secret:account`""
   Publish 0.6.1
   Check 'an administrator account is refused' (Invoke-Dep poll demo) 1
@@ -172,8 +176,6 @@ containers:
   $null = Invoke-Dep status
   Write-Host 'all end-to-end checks passed'
 } finally {
-  Get-Content C:\trace.txt | Write-Host
-  Get-WinEvent -FilterHashtable @{ LogName = 'System'; ProviderName = 'Service Control Manager' } -MaxEvents 60 | Where-Object Message -match 'dep-demo' | Sort-Object TimeCreated | ForEach-Object { Write-Host $_.TimeCreated.ToString('HH:mm:ss.fff') $_.Id ($_.Message -replace '\s+', ' ') }
   Stop-Service dep -ErrorAction SilentlyContinue
   Stop-Process $github, $proxy -ErrorAction SilentlyContinue
 }

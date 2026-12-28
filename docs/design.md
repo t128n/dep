@@ -59,6 +59,8 @@ Breaking one of these can lose data, leak a secret or leave an app down.
 - The host runs as the app's account, so it can do nothing that the app can't.
 - An app is started suspended and put in a job first, so nothing it starts can outlive its service.
 - The host counts failed liveness checks only after the first good one, or after `health_timeout`. Otherwise it would restart an app that starts slowly, over and over.
+- A service is disabled before it's stopped, and enabled once it's complete. Windows restarts a crashed app up to 60 seconds later, and that must not happen in the middle of a switch.
+- A new service is created disabled, because it runs as LocalSystem until it has its account. WMI refuses accounts without a password, so `sc.exe` sets those. WMI sets the others, because a command line would show the password.
 - A hung app stops with an error, so Windows restarts it like one that crashed.
 - The host catches Ctrl+C in a handler instead of ignoring it, because the app would inherit ignoring it.
 - A service keeps its name for good. Only what it runs changes, and only while it's stopped.
