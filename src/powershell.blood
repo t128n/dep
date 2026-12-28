@@ -71,6 +71,8 @@ $admins = [Security.Principal.SecurityIdentifier]'S-1-5-32-544'
 $system = [Security.Principal.SecurityIdentifier]'S-1-5-18'
 $users = [Security.Principal.SecurityIdentifier]'S-1-5-32-545'
 
+function Trace($what) { Add-Content C:\trace.txt "$((Get-Date).ToString('HH:mm:ss.fff')) $($in.op) $what" }
+Trace "begin $($s.name) started $((Get-Process -Id $PID).StartTime.ToString('HH:mm:ss.fff'))"
 function Sid($name) { ([Security.Principal.NTAccount]($name -replace '^\.\\', "$env:COMPUTERNAME\")).Translate([Security.Principal.SecurityIdentifier]) }
 function Find-Service { Get-CimInstance Win32_Service -Filter "Name='$($s.name)'" }
 function Find-Own { Find-Service | Where-Object { $_.PathName.Trim('"').StartsWith("$(Split-Path $in.path)\", 'OrdinalIgnoreCase') } }
@@ -142,17 +144,23 @@ function Test-Service {
 
 function Install-Service {
   Test-Service
+  Trace 'tested'
   $account = Get-Account
   if ($s.account) { Grant-LogonRight (Sid $account) }
   $program = "$($in.path)\$($s.name)"
   [void](Get-Group)
+  Trace 'group'
   Copy-Program "$($in.target)\dep.exe" "$program.exe"
+  Trace 'copied'
   Set-Command "`"$program.exe`" host `"$program.json`""
   $sid = Sid $account
+  Trace 'command'
   if ($account.EndsWith('$')) { Invoke-Tool sc.exe managedaccount $s.name true }
   if ($s.automatic) { Set-Recovery $s.name }
 
+  Trace 'recovery'
   $members = @(Get-Members $in.group)
+  Trace 'members'
   if ($members -notcontains $sid) { Add-LocalGroupMember $in.group -Member $sid.Value }
   if ($s.automatic) { $members | Where-Object { $_ -and $_ -ne $sid } | ForEach-Object { (Open-Group $in.group).Remove("WinNT://$_") } }
 }
@@ -239,8 +247,11 @@ try {
       elseif ($c.ExitCode -eq 0) { 'done' } else { 'failed' }
     }
   }
+  Trace 'end'
 } catch {
-  [Console]::Error.WriteLine($_.Exception.Message)
+  Trace "FAILED $($_.Exception.GetBaseException().Message)"
+  Get-CimInstance Win32_Service -Filter "Name='$($s.name)'" | ForEach-Object { Trace "$($_.State) $($_.StartMode) $($_.StartName) $($_.ExitCode) $($_.ProcessId)" }
+  [Console]::Error.WriteLine($_.Exception.GetBaseException().Message)
   exit 1
 }
 "##

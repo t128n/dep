@@ -172,6 +172,8 @@ containers:
   $null = Invoke-Dep status
   Write-Host 'all end-to-end checks passed'
 } finally {
+  Get-Content C:\trace.txt | Write-Host
+  Get-WinEvent -FilterHashtable @{ LogName = 'System'; ProviderName = 'Service Control Manager' } -MaxEvents 60 | Where-Object Message -match 'dep-demo' | Sort-Object TimeCreated | ForEach-Object { Write-Host $_.TimeCreated.ToString('HH:mm:ss.fff') $_.Id ($_.Message -replace '\s+', ' ') }
   Stop-Service dep -ErrorAction SilentlyContinue
   Stop-Process $github, $proxy -ErrorAction SilentlyContinue
 }
