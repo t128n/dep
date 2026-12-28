@@ -1,0 +1,1 @@
+pr: pkg:git/github.com/t128n/rel@0.2.1#recipes/github-pr.sh

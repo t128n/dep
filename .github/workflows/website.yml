@@ -1,0 +1,31 @@
+name: Website
+on:
+  push: { branches: [main], paths: [website/**, .github/workflows/website.yml] }
+  public:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency: { group: website, cancel-in-progress: false }
+jobs:
+  publish:
+    if: ${{ !github.event.repository.private }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions: { contents: read, pages: write, id-token: write }
+    environment: { name: github-pages, url: "${{ steps.deploy.outputs.page_url }}" }
+    defaults: { run: { working-directory: website } }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm, cache-dependency-path: website/package-lock.json }
+      - uses: actions/configure-pages@v5
+        id: pages
+      - run: npm ci
+      - run: npm run build
+        env:
+          SITE: ${{ steps.pages.outputs.origin }}
+          BASE: ${{ steps.pages.outputs.base_path }}/
+      - uses: actions/upload-pages-artifact@v3
+        with: { path: website/dist }
+      - uses: actions/deploy-pages@v4
+        id: deploy

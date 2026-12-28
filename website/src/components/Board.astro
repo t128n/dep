@@ -1,0 +1,184 @@
+---
+const start = [
+  { time: '09:14', version: '1.4.1', text: 'Healthy. It replaced 1.4.0.', state: 'past' },
+  { time: '11:02', version: '1.4.2', text: 'Healthy. It replaced 1.4.1.', state: 'live' },
+]
+---
+
+<section class="board" aria-labelledby="board-title" data-board>
+  <div class="now">
+    <h2 id="board-title">Live on your server</h2>
+    <p class="version" data-live aria-live="polite">1.4.2</p>
+  </div>
+  <table>
+    <thead>
+      <tr><th scope="col">Time</th><th scope="col">Version</th><th scope="col">What happened</th></tr>
+    </thead>
+    <tbody data-rows>
+      {start.map((r) => (
+        <tr data-state={r.state}><td>{r.time}</td><td>{r.version}</td><td>{r.text}</td></tr>
+      ))}
+    </tbody>
+  </table>
+  <div class="controls" hidden data-controls>
+    <p>Try it. This board plays through what dep does.</p>
+    <button type="button" data-act="good">Publish a release</button>
+    <button type="button" data-act="bad">Publish a broken one</button>
+    <button type="button" data-act="cut">Cut the power</button>
+    <button type="button" data-act="back">Roll back</button>
+  </div>
+</section>
+
+<script>
+  type Row = { time: string; version: string; text: string; state: 'busy' | 'live' | 'failed' | 'past' }
+  type Step = { after: number; run: () => void }
+
+  const board = document.querySelector<HTMLElement>('[data-board]')!
+  const rows = board.querySelector<HTMLElement>('[data-rows]')!
+  const live = board.querySelector<HTMLElement>('[data-live]')!
+  const controls = board.querySelector<HTMLElement>('[data-controls]')!
+  const buttons = [...controls.querySelectorAll('button')]
+  const pace = matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 1
+
+  let minutes = 11 * 60 + 2
+  let newest = 2
+  let kept = ['1.4.1', '1.4.2']
+  let current = '1.4.2'
+  let pinned = false
+  let waiting: { kind: 'good' | 'bad' | 'cut'; version: string }
+  let log: Row[] = [
+    { time: '09:14', version: '1.4.1', text: 'Healthy. It replaced 1.4.0.', state: 'past' },
+    { time: '11:02', version: '1.4.2', text: 'Healthy. It replaced 1.4.1.', state: 'live' },
+  ]
+
+  const clock = () => `${String(Math.floor(minutes / 60) % 24).padStart(2, '0')}:${String(minutes % 60).padStart(2, '0')}`
+
+  function draw() {
+    log = log.slice(-5)
+    rows.replaceChildren(...log.map((r) => {
+      const tr = document.createElement('tr')
+      tr.dataset.state = r.state
+      for (const text of [r.time, r.version, r.text]) tr.append(Object.assign(document.createElement('td'), { textContent: text }))
+      return tr
+    }))
+    const back = buttons.find((b) => b.dataset.act === 'back')!
+    back.textContent = pinned ? 'Unpin' : 'Roll back'
+    back.disabled = !pinned && kept.indexOf(current) < 1
+  }
+
+  function show(version: string) {
+    current = version
+    live.textContent = version
+    live.classList.toggle('down', version === 'Down')
+  }
+
+  function add(version: string, text: string, state: Row['state']): Row {
+    minutes += 1
+    const row: Row = { time: clock(), version, text, state }
+    log.push(row)
+    draw()
+    return row
+  }
+
+  function goLive(row: Row, text: string) {
+    for (const r of log) if (r.state === 'live') r.state = 'past'
+    Object.assign(row, { text, state: 'live' })
+    show(row.version)
+    draw()
+  }
+
+  async function play(steps: Step[]) {
+    for (const b of buttons) b.disabled = true
+    for (const s of steps) {
+      await new Promise((done) => setTimeout(done, s.after * pace))
+      s.run()
+    }
+    for (const b of buttons) b.disabled = false
+    draw()
+  }
+
+  function publish(kind: 'good' | 'bad' | 'cut') {
+    newest += 1
+    if (pinned) {
+      waiting = { kind, version: `1.4.${newest}` }
+      add(waiting.version, `Not deployed, because ${current} is pinned.`, 'past')
+      return
+    }
+    return deploy(kind, `1.4.${newest}`)
+  }
+
+  function deploy(kind: 'good' | 'bad' | 'cut', version: string) {
+    const old = current
+    let row: Row
+    const steps: Step[] = [
+      { after: 0, run: () => { row = add(version, `Found. Downloading and checking it, while ${old} keeps running.`, 'busy') } },
+      { after: 1500, run: () => { row.text = `Stopped ${old}. Starting ${version}.`; show('Down'); draw() } },
+    ]
+    if (kind === 'good') {
+      steps.push({ after: 1300, run: () => { goLive(row, `Healthy. It replaced ${old}.`); kept = [...kept.filter((v) => v !== version), version].slice(-3) } })
+    } else if (kind === 'bad') {
+      steps.push(
+        { after: 1300, run: () => { Object.assign(row, { text: '/health answered HTTP 500. Skipped from now on.', state: 'failed' }); draw() } },
+        { after: 900, run: () => { goLive(add(old, `Back again. ${version} never took over.`, 'busy'), `Back again, because ${version} failed.`) } },
+      )
+    } else {
+      steps.push(
+        { after: 900, run: () => { Object.assign(row, { text: 'The power went out halfway.', state: 'failed' }); draw() } },
+        { after: 1500, run: () => { goLive(add(old, '', 'busy'), 'Power is back. dep undid the half-finished switch.') } },
+        { after: 1500, run: () => { row = add(version, `Trying again. Stopped ${old}.`, 'busy'); show('Down') } },
+        { after: 1200, run: () => { goLive(row, `Healthy. It replaced ${old}.`); kept = [...kept.filter((v) => v !== version), version].slice(-3) } },
+      )
+    }
+    return play(steps)
+  }
+
+  function unpin() {
+    pinned = false
+    return deploy(waiting.kind, waiting.version)
+  }
+
+  function rollback() {
+    const old = current
+    const target = kept[kept.indexOf(current) - 1]
+    waiting = { kind: 'good', version: old }
+    let row: Row
+    return play([
+      { after: 0, run: () => { row = add(target, `Rolling back. Stopped ${old}.`, 'busy'); show('Down') } },
+      { after: 1100, run: () => { pinned = true; goLive(row, 'Back by hand. Pinned until you unpin it.') } },
+    ])
+  }
+
+  controls.hidden = false
+  controls.addEventListener('click', (e) => {
+    const act = (e.target as HTMLElement).closest('button')?.dataset.act
+    if (act === 'back') { if (pinned) unpin(); else rollback() }
+    else if (act === 'good' || act === 'bad' || act === 'cut') publish(act)
+  })
+  draw()
+</script>
+
+<style>
+  .board { background: #000; color: #fff; padding: clamp(1rem, 2.5vw, 1.75rem); }
+  .now { display: flex; justify-content: space-between; align-items: end; gap: 1rem; }
+  h2 { margin: 0 0 0.6rem; font-size: 1.125rem; font-weight: 600; }
+  .version { margin: 0; font: 800 clamp(4.5rem, 11vw, 8rem) / 0.78 var(--display); color: var(--yellow); font-variant-numeric: tabular-nums; }
+  .version.down { color: #fff; }
+  table { width: 100%; min-height: 16rem; margin-top: 1.5rem; border-collapse: collapse; font-size: 1.0625rem; font-variant-numeric: tabular-nums; display: block; }
+  thead, tbody { display: block; }
+  tr { display: grid; grid-template-columns: 4rem 4.5rem 1fr; border-top: 1px solid #555; }
+  th { text-align: left; font-weight: 400; color: #bbb; }
+  th, td { padding: 0.45rem 0; }
+  :global([data-rows] tr) { display: grid; grid-template-columns: 4rem 4.5rem 1fr; border-top: 1px solid #555; }
+  :global([data-rows] td) { padding: 0.45rem 0; }
+  :global([data-rows] tr[data-state='past']) { color: #bbb; }
+  :global([data-rows] tr[data-state='live']) { background: var(--yellow); color: #000; font-weight: 600; box-shadow: -0.6rem 0 var(--yellow), 0.6rem 0 var(--yellow); }
+  :global([data-rows] tr[data-state='failed'] td) { color: #ff8f85; }
+  :global([data-rows] tr[data-state='failed'] td:nth-child(2)) { text-decoration: line-through; }
+  .controls { display: flex; flex-wrap: wrap; gap: 0.5rem; margin-top: 1.25rem; }
+  .controls[hidden] { display: none; }
+  .controls p { flex-basis: 100%; margin: 0 0 0.25rem; color: #ddd; }
+  button { font: 600 1rem var(--text); padding: 0.6rem 0.9rem; background: #000; color: #fff; border: 2px solid #fff; cursor: pointer; }
+  button:hover:not(:disabled) { background: #fff; color: #000; }
+  button:disabled { color: #999; border-color: #666; cursor: default; }
+  button:focus-visible { outline: 3px solid var(--yellow); outline-offset: 2px; }
+</style>

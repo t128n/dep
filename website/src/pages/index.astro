@@ -1,0 +1,214 @@
+---
+import '@fontsource-variable/sofia-sans'
+import '@fontsource-variable/sofia-sans-extra-condensed'
+import { Code } from 'astro:components'
+import Board from '../components/Board.astro'
+
+const base = import.meta.env.BASE_URL.replace(/\/?$/, '/')
+const docs = (page = '') => `${base}docs/${page}`
+
+const score = `apiVersion: score.dev/v1b1
+metadata:
+  name: billing
+  annotations:
+    dep/release-command: ./billing.exe migrate
+containers:
+  app:
+    image: "."
+    command: [./billing.exe]
+    variables:
+      DATABASE_URL: "\${resources.db.url}"
+    readinessProbe:
+      httpGet: { path: /health, port: 8080 }
+resources:
+  db: { type: postgres }`
+
+const settings = `repo  = "acme/billing"
+asset = "billing-{version}-windows-x64.zip"
+token = "secret:github"
+
+[resources.db]
+url = "secret:billing-db"
+
+[service]
+account  = "ACME\\\\svc-billing"
+password = "secret:svc-billing"`
+
+const stops = [
+  ['Download', 'Fetches the zip and checks its SHA-256.', false],
+  ['Prepare', 'Unpacks it into a new folder.', false],
+  ['Migrate', 'Runs your release command, if you have one.', false],
+  ['Stop', 'Stops the old version.', true],
+  ['Start', 'Starts the new one.', true],
+  ['Check', 'Waits until it is healthy.', true],
+] as const
+---
+
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>dep: GitHub releases on your Windows server</title>
+    <meta name="description" content="dep keeps apps on a Windows server at their newest GitHub release, and brings the old version back when a new one fails." />
+    <meta name="theme-color" content="#ffd400" />
+    <link rel="icon" href={`${base}favicon.svg`} type="image/svg+xml" />
+  </head>
+  <body>
+    <a class="skip" href="#main">Skip to content</a>
+    <header>
+      <a class="logo" href={base} aria-label="dep, home">dep</a>
+      <nav aria-label="Main">
+        <a href={docs()}>Docs</a>
+        <a href={docs('install/')}>Install</a>
+        <a href="https://github.com/t128n/dep">GitHub</a>
+      </nav>
+    </header>
+
+    <main id="main">
+      <div class="hero">
+        <div class="pitch">
+          <h1>New releases depart. Bad ones come straight back.</h1>
+          <p>dep keeps the apps on your Windows server at their newest GitHub release. When a new version fails, dep starts the old one again by itself.</p>
+          <p class="actions"><a class="button" href={docs('install/')}>Install dep</a> <a href={docs('first-app/')}>Deploy your first app</a></p>
+          <p class="status"><strong>Early version.</strong> dep hasn't passed its tests on a real Windows server yet, so don't run real apps with it.</p>
+        </div>
+        <Board />
+      </div>
+
+      <section class="files" aria-labelledby="files">
+        <h2 id="files">Two files, two owners</h2>
+        <p class="lead">Developers say how the app runs. Administrators say where it runs and as whom. A release can never pick its own account, folders or secrets.</p>
+        <div class="pair">
+          <figure>
+            <figcaption><strong>score.yaml</strong> ships in the release</figcaption>
+            <Code code={score} lang="yaml" theme="github-light" />
+          </figure>
+          <figure>
+            <figcaption><strong>billing.toml</strong> stays on the server</figcaption>
+            <Code code={settings} lang="toml" theme="github-light" />
+          </figure>
+        </div>
+      </section>
+
+      <section class="line" aria-labelledby="line">
+        <h2 id="line">Your app keeps running until the fourth stop</h2>
+        <p class="lead">dep writes down each stop before it gets there. After a crash or a power cut, it knows exactly what to undo.</p>
+        <ol>
+          {stops.map(([name, text, down]) => <li class:list={{ down }}><h3>{name}</h3><p>{text}</p></li>)}
+        </ol>
+        <ul class="legend"><li><span class="up"></span>The old version is running</li><li><span class="off"></span>The app is down: seconds if all goes well, up to a minute if the new version fails</li></ul>
+      </section>
+
+      <section class="facts" aria-labelledby="facts">
+        <h2 id="facts">One file to install</h2>
+        <div>
+          <p><code>dep.exe</code> runs your apps as Windows services by itself. It opens no port, because the server asks GitHub for releases and nobody calls the server.</p>
+          <dl>
+            <dt>Restarts</dt><dd>An app that crashes is started again. One that hangs is too, if it has an endpoint to ask.</dd>
+            <dt>Accounts</dt><dd>Each app gets its own low-privilege account, or a domain or managed account that you choose.</dd>
+            <dt>Data</dt><dd>Uploads and other folders outlive every version. dep never overwrites them.</dd>
+            <dt>Closed networks</dt><dd>Works through a proxy. You can carry runtimes such as Node.js to the server as a zip.</dd>
+          </dl>
+        </div>
+      </section>
+
+      <section class="not" aria-labelledby="not">
+        <h2 id="not">Not on this line</h2>
+        <ul>
+          <li>dep doesn't build your app. Your pipeline does.</li>
+          <li>It doesn't avoid downtime. An app is down for seconds at each switch.</li>
+          <li>It doesn't undo changes to your data.</li>
+          <li>It doesn't route traffic, or deploy to several servers together.</li>
+        </ul>
+        <p><a class="button" href={docs()}>Read the docs</a></p>
+      </section>
+    </main>
+
+    <footer><p>dep is written in <a href="https://blood-lang.org">Blood</a>. Its source is <a href="https://github.com/t128n/dep">on GitHub</a>.</p></footer>
+  </body>
+</html>
+
+<style is:global>
+  :root {
+    --yellow: #ffd400;
+    --text: 'Sofia Sans Variable', system-ui, sans-serif;
+    --display: 'Sofia Sans Extra Condensed Variable', 'Arial Narrow', sans-serif;
+    --edge: clamp(1.1rem, 4vw, 4rem);
+    color-scheme: light;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: #fff; color: #000; font: 400 1.1875rem / 1.45 var(--text); }
+  a { color: inherit; text-underline-offset: 0.18em; }
+  a:focus-visible { outline: 3px solid #000; outline-offset: 3px; }
+</style>
+
+<style>
+  h1, h2 { font-family: var(--display); font-weight: 800; letter-spacing: -0.005em; text-wrap: balance; }
+  h1 { margin: 0; font-size: clamp(3.6rem, 7.6vw, 7rem); line-height: 0.88; }
+  h2 { margin: 0; font-size: clamp(2.6rem, 5vw, 4.25rem); line-height: 0.95; }
+  .skip { position: absolute; left: -999px; }
+  .skip:focus { left: 1rem; top: 1rem; background: #fff; padding: 0.5rem; z-index: 1; }
+
+  header { background: var(--yellow); display: flex; justify-content: space-between; align-items: baseline; padding: 1rem var(--edge) 0; }
+  .logo { font: 800 2.5rem / 1 var(--display); text-decoration: none; }
+  nav { display: flex; gap: clamp(1rem, 3vw, 2rem); }
+  nav a { font-weight: 600; text-decoration: none; padding: 0.35rem 0; }
+  nav a:hover { text-decoration: underline; }
+
+  .hero { background: var(--yellow); display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 6fr); gap: clamp(2rem, 5vw, 5rem); align-items: start; padding: clamp(2rem, 5vw, 4.5rem) var(--edge) clamp(2.5rem, 6vw, 5rem); }
+  .pitch p { max-width: 34rem; margin: 1.5rem 0 0; font-size: 1.3125rem; line-height: 1.4; }
+  .pitch .status { font-size: 1.0625rem; border-top: 2px solid #000; padding-top: 0.8rem; }
+  .actions { display: flex; flex-wrap: wrap; gap: 1rem 1.5rem; align-items: center; font-weight: 600; }
+  .button { display: inline-block; background: #000; color: #fff; font-weight: 600; text-decoration: none; padding: 0.7rem 1.2rem; }
+  .button:hover { text-decoration: underline; }
+
+  section:not(.board) { padding: clamp(3.5rem, 8vw, 7rem) var(--edge) 0; }
+  .lead { max-width: 40rem; margin: 1rem 0 0; font-size: 1.3125rem; }
+
+  .pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: clamp(1.5rem, 3vw, 3rem); margin-top: 2.5rem; align-items: start; }
+  figure { margin: 0; border-top: 4px solid #000; }
+  figcaption { padding: 0.7rem 0; }
+  figure :global(pre) { margin: 0; padding: 1.1rem 1.25rem; background: #f3f3f3 !important; font: 1rem/1.55 ui-monospace, 'Cascadia Mono', Consolas, monospace; overflow-x: auto; }
+
+  ol { list-style: none; display: grid; grid-template-columns: repeat(6, 1fr); margin: 3rem 0 0; padding: 0; }
+  li { margin: 0; }
+  ol li { position: relative; padding: 2.6rem 1rem 0 0; }
+  ol li::before { content: ''; position: absolute; inset: 0.55rem 0 auto 0; height: 0.6rem; background: #000; }
+  ol li.down::before { background: repeating-linear-gradient(90deg, #c4161c 0 0.7rem, #fff 0.7rem 1rem); }
+  ol li::after { content: ''; position: absolute; left: 0; top: 0; width: 1.7rem; height: 1.7rem; border: 0.35rem solid #000; border-radius: 50%; background: var(--yellow); }
+  ol li.down::after { border-color: #c4161c; background: #fff; }
+  h3 { margin: 0; font-size: 1.375rem; font-weight: 700; }
+  ol p { margin: 0.2rem 0 0; font-size: 1.0625rem; }
+  .legend { display: flex; flex-wrap: wrap; gap: 0.5rem 1.6rem; margin: 2rem 0 0; padding: 0; list-style: none; font-size: 1.0625rem; }
+  .legend li { display: flex; align-items: baseline; gap: 0.6rem; }
+  .legend span { flex: 0 0 2.4rem; height: 0.6rem; }
+  .legend .up { background: #000; }
+  .legend .off { background: repeating-linear-gradient(90deg, #c4161c 0 0.7rem, #fff 0.7rem 1rem); }
+
+  .facts { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 6fr); gap: clamp(1.5rem, 5vw, 5rem); }
+  .facts p { margin: 0; font-size: 1.3125rem; }
+  code { font-size: 0.9em; background: #f3f3f3; padding: 0.1em 0.3em; }
+  dl { display: grid; grid-template-columns: 9.5rem 1fr; margin: 2rem 0 0; }
+  dt, dd { margin: 0; padding: 0.8rem 0; border-top: 1px solid #000; }
+  dt { font-weight: 700; }
+
+  .not ul { margin: 1.5rem 0 2rem; padding: 0; list-style: none; max-width: 46rem; font-size: 1.3125rem; }
+  .not li { padding: 0.6rem 0; border-top: 1px solid #000; }
+  footer { margin-top: clamp(3.5rem, 8vw, 7rem); background: #000; color: #fff; padding: 2rem var(--edge); }
+  footer p { margin: 0; }
+  footer a:focus-visible { outline-color: var(--yellow); }
+
+  @media (max-width: 60rem) {
+    .hero, .facts, .pair { grid-template-columns: minmax(0, 1fr); }
+    ol { grid-template-columns: 1fr; }
+    ol li { padding: 0 0 1.6rem 2.8rem; }
+    ol li::before { inset: 0 auto 0 0.55rem; width: 0.6rem; height: auto; }
+    ol li.down::before { background: repeating-linear-gradient(180deg, #c4161c 0 0.7rem, #fff 0.7rem 1rem); }
+  }
+  @media (max-width: 34rem) {
+    dl { grid-template-columns: 1fr; }
+    dd { border: 0; padding-top: 0; }
+    dt { padding-bottom: 0.1rem; }
+  }
+</style>

@@ -1,0 +1,163 @@
+namespace dep
+
+const NONE: u8 = 7
+const ALL: u8 = 15
+const TOUCHES_LIVE: u8 = 4
+
+@derive(Eq, Hash, Copy)
+enum Pc {
+    Ended
+    SaveDownload, Download, SaveInstall, Unpack, SaveMigrate, Migrate
+    SaveStop, Stop, SaveStart, Apply, Start, SaveCheck, Check
+    SaveLive, SaveHistory, DeleteOld
+    UndoStop, UndoRemove, UndoApply, UndoStart, UndoSave, UndoDelete
+}
+
+@derive(Eq, Hash, Copy)
+enum Act { Deploy, Rollback, Recover, Next, Sick, Fail, Kill, PowerCut }
+
+@derive(Eq, Copy)
+enum Bug { Nothing, StopsBeforeSaving, ForgetsBeforeUndoing, DeletesBeforeSaving, AcceptsSick, IgnoresTheStop, StartsUnchanged }
+
+@derive(Eq, Hash, Copy)
+struct World {
+    pc: Pc
+    live: u8, oldest: u8, older: u8, newer: u8
+    stage: u8, target: u8, previous: u8, is_rollback: bool
+    service: u8, is_running: bool
+    files: u8, healthy: u8
+}
+
+@derive(Copy)
+struct Dep { bug: Bug }
+
+fn bit(id: u8) -> u8 { if id == NONE { 0 } else { 1 << id } }
+fn holds(set: u8, id: u8) -> bool { id == NONE || set & bit(id) != 0 }
+
+fn World.saved(w: World, stage: u8, next: Pc) -> World { World { stage, pc: next, ..w } }
+
+fn World.before_live(w: World) -> u8 { if w.live == NONE { NONE } else if w.live == w.newer { w.older } else if w.live == w.older { w.oldest } else { NONE } }
+
+fn World.undo(w: World) -> World { World { pc: if w.stage >= TOUCHES_LIVE { .UndoStop } else { .UndoSave }, ..w } }
+
+fn Dep.undo(m: Dep, w: World) -> World {
+    if m.bug == .IgnoresTheStop && w.stage == TOUCHES_LIVE { return World { pc: .UndoSave, ..w } }
+    if m.bug == .ForgetsBeforeUndoing && w.stage != 0 { return World { pc: w.undo().pc, stage: 0, ..w } }
+    w.undo()
+}
+
+fn Dep.next(m: Dep, w: World) -> World {
+    let t = w.target
+    match w.pc {
+        .Ended => w
+        .SaveDownload => w.saved(1, .Download)
+        .Download => World { files: w.files | bit(t), pc: .SaveInstall, ..w }
+        .SaveInstall => w.saved(2, .Unpack)
+        .Unpack => World { pc: .SaveMigrate, ..w }
+        .SaveMigrate => w.saved(3, .Migrate)
+        .Migrate => World { pc: .SaveStop, ..w }
+        .SaveStop => w.saved(if m.bug == .StopsBeforeSaving { w.stage } else { 4 }, .Stop)
+        .Stop => World { is_running: false, pc: .SaveStart, ..w }
+        .SaveStart => w.saved(5, .Apply)
+        .Apply => World { service: if m.bug == .StartsUnchanged { w.service } else { t }, pc: .Start, ..w }
+        .Start => World { is_running: true, pc: .SaveCheck, ..w }
+        .SaveCheck => w.saved(6, .Check)
+        .Check => World { healthy: w.healthy | bit(t), pc: .SaveLive, ..w }
+        .SaveLive => {
+            if w.is_rollback { return World { live: t, stage: 0, pc: .Ended, ..w } }
+            World { live: t, stage: 0, oldest: w.older, older: w.newer, newer: t, pc: if m.bug == .DeletesBeforeSaving { .DeleteOld } else { .SaveHistory }, ..w }
+        }
+        .SaveHistory => World { oldest: NONE, pc: if m.bug == .DeletesBeforeSaving { .Ended } else { .DeleteOld }, ..w }
+        .DeleteOld => World { files: w.files & (bit(w.older) | bit(w.newer)), pc: if m.bug == .DeletesBeforeSaving { .SaveHistory } else { .Ended }, ..w }
+        .UndoStop => World { is_running: false, pc: if w.previous == NONE { .UndoRemove } else { .UndoApply }, ..w }
+        .UndoRemove => World { service: NONE, pc: .UndoSave, ..w }
+        .UndoApply => World { service: w.previous, pc: .UndoStart, ..w }
+        .UndoStart => World { is_running: true, pc: .UndoSave, ..w }
+        .UndoSave => World { stage: 0, pc: if w.is_rollback { .Ended } else { .UndoDelete }, ..w }
+        .UndoDelete => World { files: w.files & (ALL ^ bit(t)), pc: .Ended, ..w }
+    }
+}
+
+fn rule(mut broken: Vec<verify.FailureId>, name: str, is_kept: bool) {
+    if !is_kept { broken.push(verify.FailureId.invariant(name, verify.FailureKind.Custom("broken"))) }
+}
+
+fn World.is_undoing(w: World) -> bool {
+    match w.pc { .UndoStop | .UndoRemove | .UndoApply | .UndoStart | .UndoSave | .UndoDelete => true, _ => false }
+}
+
+fn World.is_up(w: World) -> bool { if w.live == NONE { w.service == NONE } else { w.is_running && w.service == w.live } }
+
+impl verify.Model<World, Act> for Dep {
+    fn init(_m: Self, mut out: Vec<World>) {
+        out.push(World {
+            pc: .Ended, live: NONE, oldest: NONE, older: NONE, newer: NONE, stage: 0, target: NONE, previous: NONE, is_rollback: false
+            service: NONE, is_running: false, files: 0, healthy: 0
+        })
+    }
+    fn actions(_m: Self, w: World, mut out: Vec<Act>) {
+        if w.pc == .Ended {
+            if w.stage != 0 { out.push(.Recover) } else {
+                out.push(.Deploy)
+                if w.before_live() != NONE { out.push(.Rollback) }
+            }
+            out.push(.PowerCut)
+            return
+        }
+        for a in [Act.Next, .Fail, .Kill, .PowerCut] { out.push(a) }
+        if w.pc == .Check { out.push(.Sick) }
+    }
+    fn step(m: Self, w: World, a: Act) -> Option<World> {
+        .Some(match a {
+            .Deploy => {
+                let fresh: u8 = 0
+                while fresh == w.oldest || fresh == w.older || fresh == w.newer { fresh += 1 }
+                World { pc: .SaveDownload, target: fresh, previous: w.live, is_rollback: false, healthy: w.healthy & (ALL ^ bit(fresh)), ..w }
+            }
+            .Rollback => World { pc: .SaveStop, target: w.before_live(), previous: w.live, is_rollback: true, ..w }
+            .Recover => m.undo(w)
+            .Next => m.next(w)
+            .Sick => if m.bug == .AcceptsSick { World { pc: .SaveLive, ..w } } else { m.undo(w) }
+            .Fail => if w.is_undoing() || w.pc == .SaveLive || w.pc == .SaveHistory || w.pc == .DeleteOld { World { pc: .Ended, ..w } } else { m.undo(w) }
+            .Kill => World { pc: .Ended, ..w }
+            .PowerCut => World { pc: .Ended, is_running: w.service != NONE, ..w }
+        })
+    }
+    fn check(m: Self, w: World, mut broken: Vec<verify.FailureId>) {
+        rule(mut broken, "an app that's down is written down as such", w.is_up() || (w.stage >= TOUCHES_LIVE && w.previous == w.live))
+        rule(mut broken, "the live version is healthy", holds(w.healthy, w.live))
+        rule(mut broken, "no kept version loses its files", holds(w.files, w.live) && holds(w.files, w.oldest) && holds(w.files, w.older) && holds(w.files, w.newer))
+        let after = World { pc: .Ended, ..w }
+        if after.stage != 0 {
+            after = m.undo(after)
+            let steps: u64 = 0
+            while after.pc != .Ended && steps < 10 { after = m.next(after); steps += 1 }
+        }
+        rule(mut broken, "one undisturbed run repairs everything", after.pc == .Ended && after.stage == 0 && after.is_up() && after.live == w.live)
+    }
+}
+
+impl verify.Named<Act> for Dep {
+    fn action_name(_m: Self, a: Act) -> str {
+        match a { .Deploy => "deploy", .Rollback => "rollback", .Recover => "recover", .Next => "next", .Sick => "sick", .Fail => "fail", .Kill => "kill", .PowerCut => "power cut" }
+    }
+}
+
+fn proof(bug: Bug) -> verify.Proof<Act> { verify.spec<Dep, World, Act>(Dep { bug }).try_explore(.{ name: "dep" }).verdict }
+
+test "no failure, kill or power cut at any step, however many, loses the app, its files or the way back" {
+    let result = proof(.Nothing)
+    result.clone().assert_proved()
+    let _ = dbg(match result { .Proved { stats: .Graph { states, edges, depth, .. } } => "$states states, $edges edges, depth $depth", _ => "" })
+}
+
+test "the model notices each bug that it's there to rule out" {
+    verify.assert_all_break([
+        verify.breaks("stops the app before writing it down", proof(.StopsBeforeSaving), .{})
+        verify.breaks("forgets the deployment before undoing it", proof(.ForgetsBeforeUndoing), .{})
+        verify.breaks("deletes a version before forgetting it", proof(.DeletesBeforeSaving), .{})
+        verify.breaks("accepts a sick version", proof(.AcceptsSick), .{})
+        verify.breaks("treats the stop as harmless", proof(.IgnoresTheStop), .{})
+        verify.breaks("starts the service without changing it", proof(.StartsUnchanged), .{})
+    ])
+}

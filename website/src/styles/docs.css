@@ -1,0 +1,15 @@
+:root {
+  --sl-font: 'Sofia Sans Variable', system-ui, sans-serif;
+  --sl-color-accent-low: #3d3200;
+  --sl-color-accent: #ffd400;
+  --sl-color-accent-high: #ffe875;
+  --sl-text-base: 1.0625rem;
+}
+:root[data-theme='light'] {
+  --sl-color-accent-low: #fff1a3;
+  --sl-color-accent: #6b5600;
+  --sl-color-accent-high: #3d3200;
+}
+.site-title { font-weight: 800; font-size: 1.6rem; color: var(--sl-color-white); }
+:root[data-theme='light'] .sidebar-content a[aria-current='page'] { background: #ffd400; color: #000; }
+:root:not([data-theme='light']) .sidebar-content a[aria-current='page'] { background: #ffd400; color: #000; }
