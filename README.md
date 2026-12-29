@@ -10,6 +10,12 @@ dep deploy billing         # or wait for the next poll
 dep status billing
 ```
 
+With [mise](https://mise.jdx.dev), you don't need to download `dep.exe` first:
+
+```powershell
+mise x github:t128n/dep@latest -- dep install
+```
+
 - [Install dep](website/src/content/docs/docs/install.md)
 - [Deploy your first app](website/src/content/docs/docs/first-app.md)
 - [What a release must look like](website/src/content/docs/docs/guides/releases.md)

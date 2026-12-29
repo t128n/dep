@@ -104,6 +104,8 @@ const stops = [
         <h2 id="facts">One file to install</h2>
         <div>
           <p><code>dep.exe</code> runs your apps as Windows services by itself. It opens no port, because the server asks GitHub for releases and nobody calls the server.</p>
+          <p class="mise"><a href={docs('install/')}>Download it</a>, or install it with <a href="https://mise.jdx.dev">mise</a>:</p>
+          <pre tabindex="0" aria-label="Install with mise">mise x github:t128n/dep@latest -- dep install</pre>
           <dl>
             <dt>Restarts</dt><dd>An app that crashes is started again. One that hangs is too, if it has an endpoint to ask.</dd>
             <dt>Accounts</dt><dd>Each app gets its own low-privilege account, or a domain or managed account that you choose.</dd>
@@ -169,7 +171,7 @@ const stops = [
   .pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: clamp(1.5rem, 3vw, 3rem); margin-top: 2.5rem; align-items: start; }
   figure { margin: 0; border-top: 4px solid #000; }
   figcaption { padding: 0.7rem 0; }
-  figure :global(pre) { margin: 0; padding: 1.1rem 1.25rem; background: #f3f3f3 !important; font: 1rem/1.55 ui-monospace, 'Cascadia Mono', Consolas, monospace; overflow-x: auto; }
+  .facts pre, figure :global(pre) { margin: 0; padding: 1.1rem 1.25rem; background: #f3f3f3 !important; font: 1rem/1.55 ui-monospace, 'Cascadia Mono', Consolas, monospace; overflow-x: auto; }
 
   ol { list-style: none; display: grid; grid-template-columns: repeat(6, 1fr); margin: 3rem 0 0; padding: 0; }
   li { margin: 0; }
@@ -188,6 +190,7 @@ const stops = [
 
   .facts { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 6fr); gap: clamp(1.5rem, 5vw, 5rem); }
   .facts p { margin: 0; font-size: 1.3125rem; }
+  .facts .mise { margin: 1.5rem 0 0.8rem; }
   code { font-size: 0.9em; background: #f3f3f3; padding: 0.1em 0.3em; }
   dl { display: grid; grid-template-columns: 9.5rem 1fr; margin: 2rem 0 0; }
   dt, dd { margin: 0; padding: 0.8rem 0; border-top: 1px solid #000; }
