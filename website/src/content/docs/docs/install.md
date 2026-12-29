@@ -13,7 +13,15 @@ You need Windows Server 2022 and an administrator PowerShell.
    .\dep.exe install
    ```
 
-dep locks down `C:\ProgramData\dep`, copies itself there, adds itself to the `PATH`, and starts polling as the Windows service `dep`. It starts again at every boot.
+Or, if the server has [mise](https://mise.jdx.dev), let it download dep and run it once:
+
+```powershell
+mise x github:t128n/dep@latest -- dep install
+```
+
+By default, mise ignores a release until it is 24 hours old. To install a newer one, name its version instead of `latest`, such as `github:t128n/dep@0.7.0`.
+
+Either way, dep locks down `C:\ProgramData\dep`, copies itself there, adds itself to the `PATH`, and starts polling as the Windows service `dep`. It starts again at every boot.
 
 Open a new PowerShell and check it:
 
@@ -34,7 +42,7 @@ You can't change it for an app that dep has already deployed. All of dep's own s
 
 ## Upgrade
 
-Run the new `dep.exe install`. Your apps keep running. Each app switches to the new version of dep's service host at its next deployment.
+Run the new `dep.exe install`, or the same mise command again. Your apps keep running. Each app switches to the new version of dep's service host at its next deployment.
 
 ## Next
 
