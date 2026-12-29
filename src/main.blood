@@ -1,6 +1,6 @@
 namespace dep
 
-const VERSION: str = "0.6.0" // rel-version, see https://github.com/t128n/rel/blob/main/docs/setup.md#keep-other-files-on-the-same-version
+const VERSION: str = "0.7.0" // rel-version, see https://github.com/t128n/rel/blob/main/docs/setup.md#keep-other-files-on-the-same-version
 const LOG_LINES: u64 = 50
 
 @derive(cli.Command)
