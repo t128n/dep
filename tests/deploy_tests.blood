@@ -614,6 +614,18 @@ test "a first version that fails leaves no service behind" {
         """) }
 }
 
+test "GitHub isn't asked again before the wait it asked for is over" {
+    provide { std.sys.Host } { assert play("""
+        publish 0.1.0 200
+        write sim/rate-limit 3600
+        poll => error: GitHub, acme/billing/releases?per_page=100: HTTP 429, access denied or rate limited; GitHub asked to wait 3600 seconds
+        remove sim/rate-limit
+        poll => error: GitHub asked to wait before acme/billing is polled again
+        remove home/state/billing.releases.json
+        poll => live 0.1.0
+        """) }
+}
+
 test "a release that GitHub has no digest for is rejected" {
     provide { std.sys.Host } { assert play("""
         publish 0.1.0 200 @no-digest
