@@ -34,7 +34,11 @@ layer Network.Fake(move sim: str): Network needs { std.sys.Fs } {
         if request.url.contains("/commits/") { return Reply { status: 200, etag: .None, wait: .None, body: "c0ffee" } }
         let body = text("$sim/releases.json")
         let now: Option<str> = .Some(text_sha256(body))
-        Reply { status: if request.etag == now { 304 } else { 200 }, etag: now, wait: .None, body }
+        if request.etag == now { return Reply { status: 304, etag: now, wait: .None, body: "" } }
+        let all = load<Vec<Release>>("$sim/releases.json")?
+        let page = if request.url.contains("&page=") { parse_number(request.url.split("&page=")[1]) ?? 1 } else { 1 }
+        let from = std.num.min(all.len(), (page - 1) * 100)
+        Reply { status: 200, etag: now, wait: .None, body: std.json.encode(all.slice(from, std.num.min(all.len(), page * 100))) }
     }
     fn download(request: Request, dest: str) fails { Error } {
         let _ = std.sys.Fs.copy_file("$sim/${request.url}", dest) catch { e => fail Error.from_io(e) }
