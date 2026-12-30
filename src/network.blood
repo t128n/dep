@@ -18,7 +18,7 @@ pub struct Reply {
 pub layer Network.Curl: Network needs { std.sys.Process, std.sys.Env, std.sys.Clock } {
     fn get(request: Request) -> Reply fails { Error } {
         let raw = curl_https(request, ["--include", "--suppress-connect-headers"], 60)?
-        Reply.parse(raw, std.i64.div_floor(std.sys.Clock.wall().ns, 1_000_000_000).to_u64())?
+        Reply.parse(raw, wall_seconds())?
     }
     fn download(request: Request, dest: str) fails { Error } {
         let _ = curl_https(request, ["--location", "--max-redirs", "5", "--fail", "--output", dest.clone()], 1800)?
@@ -30,6 +30,8 @@ pub layer Network.Curl: Network needs { std.sys.Process, std.sys.Env, std.sys.Cl
         parse_number((try curl(args, "", 5)).ok()?)
     }
 }
+
+pub fn wall_seconds() -> u64 needs { std.sys.Clock } { std.i64.div_floor(std.sys.Clock.wall().ns, 1_000_000_000).to_u64() }
 
 fn curl(args: Vec<str>, input: str, timeout_seconds: u64) -> str needs { std.sys.Process, std.sys.Env } fails { Error } {
     let all: Vec<str> = ["-q", "--silent", "--show-error", "--max-time", "$timeout_seconds"]

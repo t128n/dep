@@ -3,13 +3,16 @@ namespace dep
 pub struct GitHub { pub host: str, pub repo: str, pub token: Option<str>, pub proxy: Option<str> }
 
 @derive(std.Json)
-struct GitHub.Cache { source: str, etag: Option<str>, releases: Vec<Release> }
+struct GitHub.Cache { source: str, etag: Option<str>, releases: Vec<Release>, wait_until: u64 = 0 }
 
-fn GitHub.request(g: GitHub, path: str, accept: str, etag: Option<str>) -> Reply needs { Network } fails { Error } {
+fn GitHub.get(g: GitHub, path: str, accept: str, etag: Option<str>) -> Reply needs { Network } fails { Error } {
     let api = if g.host == "github.com" || g.host.ends_with(".ghe.com") { "https://api.${g.host}" } else { "https://${g.host}/api/v3" }
-    let reply = Network.get(Request { url: "$api/repos/${g.repo}/$path", accept: accept.clone(), token: g.token.clone(), proxy: g.proxy.clone(), etag: etag.clone() })?
+    Network.get(Request { url: "$api/repos/${g.repo}/$path", accept: accept.clone(), token: g.token.clone(), proxy: g.proxy.clone(), etag: etag.clone() })?
+}
+
+fn GitHub.refuse_failure(g: GitHub, path: str, reply: Reply) fails { Error } {
     let why = match reply.status {
-        200 | 304 => return reply
+        200 | 304 => return
         401 => "the token is wrong or expired"
         403 | 429 => "access denied or rate limited"
         404 => "not found, or the token can't see it"
@@ -20,14 +23,21 @@ fn GitHub.request(g: GitHub, path: str, accept: str, etag: Option<str>) -> Reply
     fail .Server("GitHub, ${g.repo}/$path: HTTP ${reply.status}, $why$wait")
 }
 
-pub fn GitHub.releases(g: GitHub, cache: str) -> Vec<Release> needs { std.sys.Fs, Network } fails { Error } {
-    let source = "${g.host}/${g.repo}"
+pub fn GitHub.releases(g: GitHub, cache: str) -> Vec<Release> needs { std.sys.Fs, std.sys.Clock, Network } fails { Error } {
+    let source = "${g.host}/${g.repo}${if g.token.is_some() { " with a token" } else { "" }}"
     let known = GitHub.Cache { source: source.clone(), etag: .None, releases: [] }
     if exists(cache)? {
         let saved = (try load<GitHub.Cache>(cache)).ok() ?? known.clone()
         if saved.source == source { known = saved }
     }
-    let reply = g.request("releases?per_page=100", "application/vnd.github+json", known.etag)?
+    let now = wall_seconds()
+    if now < known.wait_until { fail .Server("GitHub asked to wait before ${g.repo} is polled again, for ${known.wait_until - now} more seconds") }
+    let path = "releases?per_page=100"
+    let reply = g.get(path, "application/vnd.github+json", known.etag)?
+    if reply.status != 200 && reply.status != 304 {
+        if reply.wait is .Some(seconds) { save(cache, GitHub.Cache { wait_until: now + seconds, ..known.clone() })? }
+    }
+    g.refuse_failure(path, reply)?
     if reply.status == 304 { return known.releases }
     let releases = std.json.decode<Vec<Release>>(reply.body) catch { std.json.Bad { .. } => fail .Server("GitHub sent an unexpected release list") }
     save(cache, GitHub.Cache { source, etag: reply.etag, releases: releases.clone() })?
@@ -37,7 +47,9 @@ pub fn GitHub.releases(g: GitHub, cache: str) -> Vec<Release> needs { std.sys.Fs
 pub fn GitHub.commit_of(g: GitHub, tag: str) -> str needs { Network } fails { Error } {
     let path = "commits/"
     std.enc.push_percent(mut path, tag, .Component)
-    g.request(path, "application/vnd.github.sha", .None)?.body.trim()
+    let reply = g.get(path, "application/vnd.github.sha", .None)?
+    g.refuse_failure(path, reply)?
+    reply.body.trim()
 }
 
 pub fn GitHub.download(g: GitHub, asset: Release.Asset, dest: str) -> str needs { std.sys.Fs, Network } fails { Error } {

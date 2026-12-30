@@ -116,4 +116,4 @@ If you change the steps in `switch.blood` or `build.blood`, change the model too
 | `fail glitch <op> <n>` | The nth call of a Windows operation fails |
 | `fail cut <op> <n>` | The same, and everything fails until `reboot` |
 
-Paths start with `home`, `apps` or `sim`, which holds GitHub and the services. `sim/<name>.state` without a `.json` beside it is someone else's service. `sim/disk-full` makes copying `b.txt` fail, and `sim/stuck` makes deleting deployments fail.
+Paths start with `home`, `apps` or `sim`, which holds GitHub and the services. `sim/rate-limit` makes GitHub answer 429 and ask to wait that many seconds. `sim/<name>.state` without a `.json` beside it is someone else's service. `sim/disk-full` makes copying `b.txt` fail, and `sim/stuck` makes deleting deployments fail.
