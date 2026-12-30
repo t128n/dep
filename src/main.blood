@@ -136,7 +136,7 @@ fn print(text: str) needs { std.sys.Stdio } fails { Error } {
 fn execute(command: Command) -> u8 needs { Machine, Mise, HostSys } fails { Error } {
     match command {
         .Install => { install()?; 0 }
-        .Run => { run(); 0 }
+        .Run => { provide { Windows.Remembering(std.sync.Mutex.new(Map.new())) } { run() }; 0 }
         .Remove { app, data } => { let a = App.find(app)?; exit_code(a, try locked<Error>(a) { mut s => s.remove(data)? }) }
         .Poll { app } => {
             let code: u8 = 0
@@ -283,26 +283,24 @@ fn run() needs { Machine } {
     let _ = (try print("dep $VERSION is polling\n")).ok()
     let settings = Settings {}
     let backoffs: Map<str, Backoff> = Map.new()
-    provide { Windows.Remembering(std.sync.Mutex.new(Map.new())) } {
-        while true {
-            settings = Settings.load(home()) catch { e => {
-                std.sys.Stdio.eprintln("dep: ${e.message()}")
-                settings.clone()
-            } }
-            let apps = App.all() catch { e => {
-                std.sys.Stdio.eprintln("dep: ${e.message()}")
-                []
-            } }
-            for a in apps {
-                let backoff = backoffs.get_cloned(a.name) ?? Backoff {}
-                if std.sys.Clock.now() < backoff.until { continue }
-                let code = exit_code(a, try locked<Error>(a) { mut s => s.poll()? })
-                let failures = if code == 0 { 0 } else { backoff.failures + 1 }
-                let pause = if code != 0 && a.is_mid_operation() { 10 } else { backoff_seconds(failures) }
-                backoffs.insert(a.name.clone(), Backoff { failures, until: std.sys.Clock.now() + pause * NANOSECONDS })
-            }
-            std.sys.Clock.sleep(std.time.seconds(settings.poll_seconds.to_i64()))
+    while true {
+        settings = Settings.load(home()) catch { e => {
+            std.sys.Stdio.eprintln("dep: ${e.message()}")
+            settings.clone()
+        } }
+        let apps = App.all() catch { e => {
+            std.sys.Stdio.eprintln("dep: ${e.message()}")
+            []
+        } }
+        for a in apps {
+            let backoff = backoffs.get_cloned(a.name) ?? Backoff {}
+            if std.sys.Clock.now() < backoff.until { continue }
+            let code = exit_code(a, try locked<Error>(a) { mut s => s.poll()? })
+            let failures = if code == 0 { 0 } else { backoff.failures + 1 }
+            let pause = if code != 0 && a.is_mid_operation() { 10 } else { backoff_seconds(failures) }
+            backoffs.insert(a.name.clone(), Backoff { failures, until: std.sys.Clock.now() + pause * NANOSECONDS })
         }
+        std.sys.Clock.sleep(std.time.seconds(settings.poll_seconds.to_i64()))
     }
 }
 
