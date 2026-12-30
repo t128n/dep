@@ -392,6 +392,25 @@ test "new settings lift a rejection" {
         """) }
 }
 
+test "a rejection is kept once, and dropped when a newer version is live" {
+    provide { std.sys.Host } { assert play("""
+        publish 0.1.0 200
+        poll => live
+        publish 0.2.0 500
+        poll => failed
+        config automatic = true
+        poll => failed
+        rejections 1
+        publish 0.3.0 200
+        poll => live 0.3.0
+        rejections 0
+        publish 0.4.0 500
+        poll => failed
+        rollback => live 0.1.0
+        rejections 1
+        """) }
+}
+
 test "a switch that can't be recorded never restarts the live app" {
     provide { std.sys.Host } { assert play("""
         publish 0.1.0 200

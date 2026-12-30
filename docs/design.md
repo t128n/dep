@@ -113,6 +113,7 @@ If you change the steps in `switch.blood` or `build.blood`, change the model too
 | `remove-app [--data]`, `check <path>` | Runs `dep remove billing` or `dep check` |
 | `tool download <tool> <version>`, `tool install <tool>`, `tool remove <tool>`, `secret set <name> <value>`, `secret list`, `secret remove <name>` | Runs the command, with `<version>` as mise's answer |
 | `holds <path> <text>` | Checks that a file contains a text |
+| `rejections <count>` | Checks how many rejections the state holds |
 | `fail glitch <op> <n>` | The nth call of a Windows operation fails |
 | `fail cut <op> <n>` | The same, and everything fails until `reboot` |
 

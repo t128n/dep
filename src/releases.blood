@@ -50,6 +50,12 @@ pub fn planned(releases: Vec<Release>, config: Config, state: State, settings: s
     if c.version.cmp_precedence(current) is .Greater { .Some(c) } else { .None }
 }
 
+pub fn is_after(version: str, live: str) -> bool {
+    let a = semver.Version.parse(version) catch { semver.Error { .. } => return true }
+    let b = semver.Version.parse(live) catch { semver.Error { .. } => return true }
+    a.cmp_precedence(b) is .Greater
+}
+
 fn State.has_rejected(s: State, c: Candidate, settings: str) -> bool {
     s.rejected.any { r => r.version == c.version.to_str() && r.digest == c.asset.digest && r.settings == settings }
 }
