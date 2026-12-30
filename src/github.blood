@@ -1,5 +1,8 @@
 namespace dep
 
+const PER_PAGE: u64 = 100
+const PAGES: u64 = 10
+
 pub struct GitHub { pub host: str, pub repo: str, pub token: Option<str>, pub proxy: Option<str> }
 
 @derive(std.Json)
@@ -32,16 +35,27 @@ pub fn GitHub.releases(g: GitHub, cache: str) -> Vec<Release> needs { std.sys.Fs
     }
     let now = wall_seconds()
     if now < known.wait_until { fail .Server("GitHub asked to wait before ${g.repo} is polled again, for ${known.wait_until - now} more seconds") }
-    let path = "releases?per_page=100"
+    let path = "releases?per_page=$PER_PAGE"
     let reply = g.get(path, "application/vnd.github+json", known.etag)?
     if reply.status != 200 && reply.status != 304 {
         if reply.wait is .Some(seconds) { save(cache, GitHub.Cache { wait_until: now + seconds, ..known.clone() })? }
     }
     g.refuse_failure(path, reply)?
     if reply.status == 304 { return known.releases }
-    let releases = std.json.decode<Vec<Release>>(reply.body) catch { std.json.Bad { .. } => fail .Server("GitHub sent an unexpected release list") }
+    let releases = release_list(reply.body)?
+    let page = 2
+    while releases.len() == (page - 1) * PER_PAGE && page <= PAGES {
+        let more = g.get("$path&page=$page", "application/vnd.github+json", .None)?
+        g.refuse_failure(path, more)?
+        for r in release_list(more.body)? { releases.push(r.clone()) }
+        page += 1
+    }
     save(cache, GitHub.Cache { source, etag: reply.etag, releases: releases.clone() })?
     releases
+}
+
+fn release_list(body: str) -> Vec<Release> fails { Error } {
+    std.json.decode<Vec<Release>>(body) catch { std.json.Bad { .. } => fail .Server("GitHub sent an unexpected release list") }
 }
 
 pub fn GitHub.commit_of(g: GitHub, tag: str) -> str needs { Network } fails { Error } {

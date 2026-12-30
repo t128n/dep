@@ -626,6 +626,20 @@ test "GitHub isn't asked again before the wait it asked for is over" {
         """) }
 }
 
+test "releases beyond the first hundred are read too" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("dep")?
+        defer std.r#test.TempDir.close(move t)?
+        let sim = t.path().clone()
+        save("$sim/releases.json", [Release { tag_name: "v0.$i.0" } for i in 0..250])?
+        provide { Network.Fake(sim.clone()) } {
+            let g = GitHub { host: "github.com", repo: "acme/billing", token: .None, proxy: .None }
+            assert g.releases("$sim/cache.json")?.len() == 250
+            assert g.releases("$sim/cache.json")?.len() == 250
+        }
+    }
+}
+
 test "a release that GitHub has no digest for is rejected" {
     provide { std.sys.Host } { assert play("""
         publish 0.1.0 200 @no-digest
