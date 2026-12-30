@@ -31,7 +31,6 @@ fn put(path: str, content: str) needs { std.sys.Fs } fails { Error } {
 layer Network.Fake(move sim: str): Network needs { std.sys.Fs } {
     fn get(request: Request) -> Reply fails { Error } {
         if has("$sim/rate-limit") { return Reply { status: 429, etag: .None, wait: parse_number(text("$sim/rate-limit")), body: "" } }
-        if request.url.contains("/commits/") { return Reply { status: 200, etag: .None, wait: .None, body: "c0ffee" } }
         let body = text("$sim/releases.json")
         let now: Option<str> = .Some(text_sha256(body))
         if request.etag == now { return Reply { status: 304, etag: now, wait: .None, body: "" } }
