@@ -29,7 +29,8 @@ dep is written in [Blood](https://blood-lang.org), which is early pre-alpha. Net
 ```sh
 blood check --all-errors && blood lint src tests && blood test
 node tools/comments.mjs
-node --test tools/comments.test.mjs
+node tools/docs.mjs                           # the docs list the same commands and defaults as the code
+node --test tools/comments.test.mjs tools/docs.test.mjs
 blood test -k explore --seeds 0:1000          # random deployments, crashes and rollbacks
 blood test -k "a second crash" --seeds 0:80   # every pair of crashes, about 10 minutes
 ```
