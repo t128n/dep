@@ -1,5 +1,5 @@
 name: dep
-version: 0.7.0
+version: 0.7.1
 tag: v
 version-files: src/main.blood
 build: sh tools/release.sh
