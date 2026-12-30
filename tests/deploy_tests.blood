@@ -738,6 +738,18 @@ const SAVED_DEPLOYMENT: str = """
 {"id":2,"version":"0.2.0","source":{"tag":"v0.2.0","commit":"c0ffee","asset":"b.zip","digest":"sha256:1","sha256":"1"},"score_sha256":"1","settings_sha256":"1","created":"2026-12-28T00:00:00Z","links":["uploads"],"health":{"path":"/health","port":8080,"scheme":"HTTP"},"health_timeout":60,"service":{"name":"dep-billing","program":"b.exe","arguments":"","folder":"f","logs":"l","env":{"A":"b"},"account":null,"password":null,"automatic":true},"tools":["node@22.1.0"]}
 """
 
+test "an app that another command works on is busy" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("dep")?
+        defer std.r#test.TempDir.close(move t)?
+        let a = App { name: "billing", home: t.path().clone(), folder: under(t.path(), "apps/billing") }
+        make_folder(under(a.home, "state"))?
+        assert !a.is_busy()
+        std.sys.Fs.with_lock(a.lock_file(), .ExclusiveNonBlocking) { assert a.is_busy() }?
+        assert !a.is_busy()
+    }
+}
+
 test "state saved by dep 0.7.0 still loads" {
     provide { std.sys.Host } {
         let t = std.r#test.TempDir.with_prefix("dep")?

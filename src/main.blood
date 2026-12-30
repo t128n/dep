@@ -294,7 +294,7 @@ fn run() needs { Machine } {
         } }
         for a in apps {
             let backoff = backoffs.get_cloned(a.name) ?? Backoff {}
-            if std.sys.Clock.now() < backoff.until { continue }
+            if std.sys.Clock.now() < backoff.until || a.is_busy() { continue }
             let code = exit_code(a, try locked<Error>(a) { mut s => s.poll()? })
             let failures = if code == 0 { 0 } else { backoff.failures + 1 }
             let pause = if code != 0 && a.is_mid_operation() { 10 } else { backoff_seconds(failures) }
@@ -302,6 +302,10 @@ fn run() needs { Machine } {
         }
         std.sys.Clock.sleep(std.time.seconds(settings.poll_seconds.to_i64()))
     }
+}
+
+pub fn App.is_busy(a: App) -> bool needs { std.sys.Fs } {
+    (try std.sys.Fs.with_lock(a.lock_file(), .ExclusiveNonBlocking) {}) is .Err(std.sys.IoError { kind: .WouldBlock, .. })
 }
 
 fn App.is_mid_operation(a: App) -> bool needs { std.sys.Fs } {
