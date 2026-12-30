@@ -770,6 +770,25 @@ test "a zip can be checked before it's published" {
         """) }
 }
 
+test "the polling service opens each secret once, and again when it changes" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("dep")?
+        defer std.r#test.TempDir.close(move t)?
+        let root = t.path().clone()
+        let a = App { name: "billing", home: "$root/home", folder: "$root/apps/billing" }
+        for folder in ["home/secrets", "sim"] { make_folder("$root/$folder")? }
+        provide { Windows.Fake("$root/sim") } {
+            provide { Windows.Remembering(std.sync.Mutex.new(Map.new())) } {
+                set_secret(a.home, "github", "one")?
+                assert a.reveal("secret:github")? == "one" && a.reveal("secret:github")? == "one"
+                set_secret(a.home, "github", "two")?
+                assert a.reveal("secret:github")? == "two" && a.reveal("secret:github")? == "two"
+            }
+        }
+        assert text("$root/sim/decrypts") == ".."
+    }
+}
+
 test "a secret that the proxy needs can't be removed" {
     provide { std.sys.Host } { assert play("""
         secret set proxy http://me:pw@proxy:8080
