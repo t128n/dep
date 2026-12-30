@@ -39,6 +39,8 @@ Values without `secret:` are used as they are.
 
 Set it again to change it, then run `dep deploy billing` so that the app gets the new value.
 
+A version keeps the values it was deployed with. If you go back to an older version after you changed a secret, that version starts with the old value. Run `dep deploy billing <version>` instead of `dep rollback` to give it the new one.
+
 ```powershell
 dep secret list
 dep secret remove billing-db
@@ -48,4 +50,4 @@ dep secret remove billing-db
 
 ## How safe is it?
 
-Secrets are encrypted for this machine. The app must be able to read its own, so a running app's are also in plain text in `C:\apps\<app>\service`. Only administrators and that app can open this folder.
+Secrets are encrypted for this machine. The app must be able to read its own, so a running app's are also in plain text in `C:\apps\<app>\service`. Only administrators and that app can open this folder. dep keeps the same values for each version it can go back to in `C:\ProgramData\dep\state`, which only administrators can open.
