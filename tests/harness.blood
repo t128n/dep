@@ -82,6 +82,7 @@ layer Windows.Fake(move sim: str): Windows needs { std.sys.Fs } {
     fn encrypt(text: str) -> str fails { Error } { "sealed:$text" }
     fn decrypt(text: str) -> str fails { Error } {
         strike(sim, "decrypt")?
+        put("$sim/decrypts", "${(try read_file("$sim/decrypts")).ok() ?? ""}.")?
         text.replace("sealed:", "")
     }
     fn control(app: App, action: Service.Action, s: Service) fails { Error } {
