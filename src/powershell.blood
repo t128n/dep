@@ -44,16 +44,20 @@ fn task_for(app: App, service: Service, op: str) -> Task {
     }
 }
 
-fn perform(task: Task) -> str needs { std.sys.Process, std.sys.Env } fails { Error } {
-    // https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-createprocessw limits the script to 32,767 characters
+// https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-createprocessw limits a command line to 32,767 characters
+pub fn encoded_script(op: str) -> str {
     let script = std.bytes.Bytes.new()
-    for line in SCRIPT.split("\n") {
+    for line in script_for(op).split("\n") {
         let code = line.trim()
-        if code.starts_with("#") { continue }
+        if code.is_empty() || code.starts_with("#") { continue }
         for i in 0..code.len() { script.push_u16_le(code.byte(i).to_u16()) }
         script.push_u16_le('\n')
     }
-    let args: Vec<str> = ["-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand", std.enc.base64_str(script, .Standard)]
+    std.enc.base64_str(script, .Standard)
+}
+
+fn perform(task: Task) -> str needs { std.sys.Process, std.sys.Env } fails { Error } {
+    let args: Vec<str> = ["-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded_script(task.op)]
     let input = std.enc.base64_str(std.json.encode(task), .Standard)
     let printed = run_program(system_file("WindowsPowerShell/v1.0/powershell.exe"), args, input, 180) catch { e => {
         let subject = if task.service is .Some(s) { s.name } else { task.path }
@@ -62,7 +66,14 @@ fn perform(task: Task) -> str needs { std.sys.Process, std.sys.Env } fails { Err
     printed.trim()
 }
 
-const SCRIPT: str = r##"
+const SERVICE_OPERATIONS: Vec<str> = ["check", "apply", "start", "stop", "remove", "status"]
+
+pub fn script_for(op: str) -> str {
+    let functions = if SERVICE_OPERATIONS.contains(op) { SERVICES } else { "" }
+    "${BASICS}${functions}\ntry {${steps_of(op)}} catch {\n[Console]::Error.WriteLine($$_.Exception.GetBaseException().Message)\nexit 1\n}\n"
+}
+
+const BASICS: str = r##"
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 $in = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String([Console]::In.ReadToEnd())) | ConvertFrom-Json
@@ -70,10 +81,6 @@ $s = $in.service
 $admins = [Security.Principal.SecurityIdentifier]'S-1-5-32-544'
 $system = [Security.Principal.SecurityIdentifier]'S-1-5-18'
 $users = [Security.Principal.SecurityIdentifier]'S-1-5-32-545'
-
-function Sid($name) { ([Security.Principal.NTAccount]($name -replace '^\.\\', "$env:COMPUTERNAME\")).Translate([Security.Principal.SecurityIdentifier]) }
-function Find-Service { Get-CimInstance Win32_Service -Filter "Name='$($s.name)'" }
-function Find-Own { Find-Service | Where-Object { $_.PathName.Trim('"').StartsWith("$(Split-Path $in.path)\", 'OrdinalIgnoreCase') } }
 function Test-Link($path) { [bool]((Get-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue).Attributes -band [IO.FileAttributes]::ReparsePoint) }
 function Invoke-Tool($tool) {
   $out = & "$env:SystemRoot\System32\$tool" @args 2>&1
@@ -86,6 +93,21 @@ function Get-Group {
   if (-not (Get-LocalGroup $in.group -ErrorAction SilentlyContinue)) { New-LocalGroup $in.group -Description 'Accounts of an app deployed by dep' | Out-Null }
   (Get-LocalGroup $in.group).SID
 }
+function Copy-Program($from, $to) {
+  for ($try = 1; ; $try++) {
+    try { return Copy-Item -LiteralPath $from $to -Force } catch { if ($try -eq 20) { throw }; Start-Sleep -Milliseconds 500 }
+  }
+}
+function Set-Recovery($name) {
+  Invoke-Tool sc.exe failure $name reset= 3600 actions= restart/10000/restart/30000/restart/60000
+  Invoke-Tool sc.exe failureflag $name 1
+}
+"##
+
+const SERVICES: str = r##"
+function Sid($name) { ([Security.Principal.NTAccount]($name -replace '^\.\\', "$env:COMPUTERNAME\")).Translate([Security.Principal.SecurityIdentifier]) }
+function Find-Service { Get-CimInstance Win32_Service -Filter "Name='$($s.name)'" }
+function Find-Own { Find-Service | Where-Object { $_.PathName.Trim('"').StartsWith("$(Split-Path $in.path)\", 'OrdinalIgnoreCase') } }
 # Get-LocalGroupMember fails on deleted accounts: https://docs.capaone.com/capaone/troubleshooting/orphaned-user-accounts/
 function Open-Group($name) { [ADSI]"WinNT://$env:COMPUTERNAME/$name,group" }
 function Get-Members($name) {
@@ -96,16 +118,6 @@ function Get-Members($name) {
 }
 function Remove-Member($sid) {
   try { Remove-LocalGroupMember $in.group -Member $sid.Value } catch { (Open-Group $in.group).Remove("WinNT://$sid") }
-}
-
-function Copy-Program($from, $to) {
-  for ($try = 1; ; $try++) {
-    try { return Copy-Item -LiteralPath $from $to -Force } catch { if ($try -eq 20) { throw }; Start-Sleep -Milliseconds 500 }
-  }
-}
-function Set-Recovery($name) {
-  Invoke-Tool sc.exe failure $name reset= 3600 actions= restart/10000/restart/30000/restart/60000
-  Invoke-Tool sc.exe failureflag $name 1
 }
 function Assert-Accepted($r) {
   if ($r.ReturnValue -ne 0) { throw "Windows refused service $($s.name) for $account with code $($r.ReturnValue)" }
@@ -133,7 +145,6 @@ function Grant-LogonRight($sid) {
   }
   Remove-Item "$f*"
 }
-
 function Get-Account { if ($s.account) { $s.account } else { "NT SERVICE\$($s.name)" } }
 function Test-Service {
   if ((Find-Service) -and -not (Find-Own)) { throw "service $($s.name) already exists and isn't dep's" }
@@ -143,7 +154,6 @@ function Test-Service {
     if ($sid -eq $system -or (Get-Members (Get-LocalGroup -SID $admins).Name) -contains $sid) { throw "$($s.account) is an administrator; run the app as a less powerful account" }
   }
 }
-
 function Install-Service {
   Test-Service
   $account = Get-Account
@@ -161,92 +171,102 @@ function Install-Service {
   if ($s.automatic) { $members | Where-Object { $_ -and $_ -ne $sid } | ForEach-Object { Remove-Member $_ } }
   Invoke-Tool sc.exe config $s.name start= $(if ($s.automatic) { 'auto' } else { 'demand' })
 }
+"##
 
-try {
-  switch ($in.op) {
-    'link' { New-Item -ItemType Junction -Path $in.path -Value $in.target | Out-Null }
-    'unlink' { if (Test-Link $in.path) { [IO.Directory]::Delete($in.path, $false) } }
-    'secure' {
-      $acl = New-Object Security.AccessControl.DirectorySecurity
-      $acl.SetOwner($admins)
-      $acl.SetAccessRuleProtection($true, $false)
-      Add-Rule $acl $system 'FullControl'
-      Add-Rule $acl $admins 'FullControl'
-      if ($in.group) { Add-Rule $acl (Get-Group) 'ReadAndExecute' }
-      else { $acl.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule($users, 'ReadAttributes', 'Allow'))) }
-      if (Test-Path -LiteralPath $in.path) {
-        if (Test-Link $in.path) { throw "$($in.path) is a link" }
-        $owner = [IO.Directory]::GetAccessControl($in.path).GetOwner([Security.Principal.SecurityIdentifier])
-        if ($owner -notin $admins, $system, [Security.Principal.WindowsIdentity]::GetCurrent().User) { throw "$($in.path) already exists and belongs to $owner; remove it first" }
-        [IO.Directory]::SetAccessControl($in.path, $acl)
-      } else {
-        [void][IO.Directory]::CreateDirectory($in.path, $acl)
-      }
-    }
-    'grant' {
-      $acl = [IO.Directory]::GetAccessControl($in.path)
-      Add-Rule $acl (Get-Group) 'Modify'
-      [IO.Directory]::SetAccessControl($in.path, $acl)
-    }
-    'share' {
-      $acl = [IO.Directory]::GetAccessControl($in.path)
-      Add-Rule $acl $users 'ReadAndExecute'
-      [IO.Directory]::SetAccessControl($in.path, $acl)
-    }
-    'erase' {
-      if (Test-Path -LiteralPath $in.path) { & cmd.exe /d /c "rd /s /q `"$($in.path)`"" }
-      if (Test-Path -LiteralPath $in.path) { throw 'some files are still in use' }
-    }
-    'forget' { if (Get-LocalGroup $in.group -ErrorAction SilentlyContinue) { Remove-LocalGroup $in.group } }
-    'install' {
-      $exe = (Get-Process -Id (Get-CimInstance Win32_Process -Filter "ProcessId=$PID").ParentProcessId).Path
-      $own = "$($in.target)\dep.exe"
-      $command = "`"$own`" host `"$($in.path)`""
-      $old = Get-CimInstance Win32_Service -Filter "Name='dep'"
-      if ($old -and $old.PathName -ne $command) { throw "service dep already exists and isn't this one" }
-      if ($old) { $c = Get-Service dep; if ($c.Status -ne 'Stopped') { $c.Stop(); $c.WaitForStatus('Stopped', [TimeSpan]::FromSeconds(90)) } }
-      if ($exe -ne $own) { Copy-Program $exe $own }
-      if (-not $old) { New-Service dep -BinaryPathName $command -StartupType Automatic -Description 'Deploys GitHub releases' | Out-Null }
-      Set-Recovery dep
-      $path = [Environment]::GetEnvironmentVariable('Path', 'Machine')
-      if (($path -split ';') -notcontains $in.target) { [Environment]::SetEnvironmentVariable('Path', "$path;$($in.target)", 'Machine') }
-      Start-Service dep
-    }
-    'encrypt' {
-      Add-Type -AssemblyName System.Security
-      [Convert]::ToBase64String([Security.Cryptography.ProtectedData]::Protect([Text.Encoding]::UTF8.GetBytes($in.text), $null, 'LocalMachine'))
-    }
-    'decrypt' {
-      Add-Type -AssemblyName System.Security
-      [Convert]::ToBase64String([Security.Cryptography.ProtectedData]::Unprotect([Convert]::FromBase64String($in.text), $null, 'LocalMachine'))
-    }
-    'check' { Test-Service }
-    'apply' { Install-Service }
-    'start' { if (-not (Find-Own)) { throw 'not installed' }; $c = Get-Service $s.name; try { $c.Start() } catch { $c.Refresh(); if ($c.Status -notin 'Running', 'StartPending') { throw } } }
-    'stop' {
-      $c = if (Find-Own) { Get-Service $s.name; Invoke-Tool sc.exe config $s.name start= disabled }
-      if ($c -and $c.Status -ne 'Stopped') {
-        try { $c.Stop() } catch { $c.Refresh(); if ($c.Status -notin 'Stopped', 'StopPending') { throw } }
-        $c.WaitForStatus('Stopped', [TimeSpan]::FromSeconds(90))
-      }
-    }
-    'remove' {
-      if (Find-Own) {
-        if (-not $s.account) {
-          $sid = Sid (Get-Account)
-          if (@(Get-Members $in.group) -contains $sid) { Remove-Member $sid }
-        }
-        Invoke-Tool sc.exe delete $s.name
-      }
-    }
-    'status' {
-      $c = Find-Own
-      if (-not $c) { 'missing' } elseif ($c.State -eq 'Running') { 'running' } elseif ($c.State -ne 'Stopped') { 'pending' }
-      elseif ($c.ExitCode -eq 0) { 'done' } else { 'failed' }
-    }
-  }
-} catch {
-  [Console]::Error.WriteLine($_.Exception.GetBaseException().Message)
-  exit 1
+fn steps_of(op: str) -> str {
+    match op {
+        "link" => r##"
+New-Item -ItemType Junction -Path $in.path -Value $in.target | Out-Null
+"##
+        "unlink" => r##"
+if (Test-Link $in.path) { [IO.Directory]::Delete($in.path, $false) }
+"##
+        "secure" => r##"
+$acl = New-Object Security.AccessControl.DirectorySecurity
+$acl.SetOwner($admins)
+$acl.SetAccessRuleProtection($true, $false)
+Add-Rule $acl $system 'FullControl'
+Add-Rule $acl $admins 'FullControl'
+if ($in.group) { Add-Rule $acl (Get-Group) 'ReadAndExecute' }
+else { $acl.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule($users, 'ReadAttributes', 'Allow'))) }
+if (Test-Path -LiteralPath $in.path) {
+  if (Test-Link $in.path) { throw "$($in.path) is a link" }
+  $owner = [IO.Directory]::GetAccessControl($in.path).GetOwner([Security.Principal.SecurityIdentifier])
+  if ($owner -notin $admins, $system, [Security.Principal.WindowsIdentity]::GetCurrent().User) { throw "$($in.path) already exists and belongs to $owner; remove it first" }
+  [IO.Directory]::SetAccessControl($in.path, $acl)
+} else {
+  [void][IO.Directory]::CreateDirectory($in.path, $acl)
 }
 "##
+        "grant" => r##"
+$acl = [IO.Directory]::GetAccessControl($in.path)
+Add-Rule $acl (Get-Group) 'Modify'
+[IO.Directory]::SetAccessControl($in.path, $acl)
+"##
+        "share" => r##"
+$acl = [IO.Directory]::GetAccessControl($in.path)
+Add-Rule $acl $users 'ReadAndExecute'
+[IO.Directory]::SetAccessControl($in.path, $acl)
+"##
+        "erase" => r##"
+if (Test-Path -LiteralPath $in.path) { & cmd.exe /d /c "rd /s /q `"$($in.path)`"" }
+if (Test-Path -LiteralPath $in.path) { throw 'some files are still in use' }
+"##
+        "forget" => r##"
+if (Get-LocalGroup $in.group -ErrorAction SilentlyContinue) { Remove-LocalGroup $in.group }
+"##
+        "install" => r##"
+$exe = (Get-Process -Id (Get-CimInstance Win32_Process -Filter "ProcessId=$PID").ParentProcessId).Path
+$own = "$($in.target)\dep.exe"
+$command = "`"$own`" host `"$($in.path)`""
+$old = Get-CimInstance Win32_Service -Filter "Name='dep'"
+if ($old -and $old.PathName -ne $command) { throw "service dep already exists and isn't this one" }
+if ($old) { $c = Get-Service dep; if ($c.Status -ne 'Stopped') { $c.Stop(); $c.WaitForStatus('Stopped', [TimeSpan]::FromSeconds(90)) } }
+if ($exe -ne $own) { Copy-Program $exe $own }
+if (-not $old) { New-Service dep -BinaryPathName $command -StartupType Automatic -Description 'Deploys GitHub releases' | Out-Null }
+Set-Recovery dep
+$path = [Environment]::GetEnvironmentVariable('Path', 'Machine')
+if (($path -split ';') -notcontains $in.target) { [Environment]::SetEnvironmentVariable('Path', "$path;$($in.target)", 'Machine') }
+Start-Service dep
+"##
+        "encrypt" => r##"
+Add-Type -AssemblyName System.Security
+[Convert]::ToBase64String([Security.Cryptography.ProtectedData]::Protect([Text.Encoding]::UTF8.GetBytes($in.text), $null, 'LocalMachine'))
+"##
+        "decrypt" => r##"
+Add-Type -AssemblyName System.Security
+[Convert]::ToBase64String([Security.Cryptography.ProtectedData]::Unprotect([Convert]::FromBase64String($in.text), $null, 'LocalMachine'))
+"##
+        "check" => r##"
+Test-Service
+"##
+        "apply" => r##"
+Install-Service
+"##
+        "start" => r##"
+if (-not (Find-Own)) { throw 'not installed' }; $c = Get-Service $s.name; try { $c.Start() } catch { $c.Refresh(); if ($c.Status -notin 'Running', 'StartPending') { throw } }
+"##
+        "stop" => r##"
+$c = if (Find-Own) { Get-Service $s.name; Invoke-Tool sc.exe config $s.name start= disabled }
+if ($c -and $c.Status -ne 'Stopped') {
+  try { $c.Stop() } catch { $c.Refresh(); if ($c.Status -notin 'Stopped', 'StopPending') { throw } }
+  $c.WaitForStatus('Stopped', [TimeSpan]::FromSeconds(90))
+}
+"##
+        "remove" => r##"
+if (Find-Own) {
+  if (-not $s.account) {
+    $sid = Sid (Get-Account)
+    if (@(Get-Members $in.group) -contains $sid) { Remove-Member $sid }
+  }
+  Invoke-Tool sc.exe delete $s.name
+}
+"##
+        "status" => r##"
+$c = Find-Own
+if (-not $c) { 'missing' } elseif ($c.State -eq 'Running') { 'running' } elseif ($c.State -ne 'Stopped') { 'pending' }
+elseif ($c.ExitCode -eq 0) { 'done' } else { 'failed' }
+"##
+        _ => ""
+    }
+}
