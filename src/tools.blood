@@ -125,8 +125,9 @@ pub fn installed_tools(home: str) -> Vec<Tool> needs { std.sys.Fs } fails { Erro
 }
 
 pub fn find_tools(home: str, requests: Vec<Tool.Request>) -> Vec<Tool> needs { std.sys.Fs } fails { Error } {
-    let installed = installed_tools(home)?
     let out: Vec<Tool> = []
+    if requests.is_empty() { return out }
+    let installed = installed_tools(home)?
     for r in requests {
         let best: Option<Tool> = .None
         for t in installed {
