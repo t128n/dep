@@ -29,7 +29,7 @@ pub struct Deployment {
 }
 
 @derive(std.Json)
-pub struct Deployment.Source { pub tag: str, pub commit: str, pub asset: str, pub digest: Option<str>, pub sha256: str }
+pub struct Deployment.Source { pub tag: str, pub asset: str, pub digest: Option<str>, pub sha256: str }
 
 @derive(std.Json, Eq)
 pub struct Deployment.Ref { pub id: u64, pub version: str }

@@ -28,7 +28,6 @@ createServer({ pfx: readFileSync(pfx), passphrase }, (req, res) => {
   }
   if (req.headers.authorization !== token) { problem(`no token on ${pathname}`); res.statusCode = 401; return res.end() }
   if (parts[0] === 'asset') { res.writeHead(302, { location: `https://assets.test:8443/${parts[1]}/${parts[2]}` }); return res.end() }
-  if (pathname.includes('/commits/')) return res.end('c0ffee')
   const body = JSON.stringify(releases(parts[4]))
   const etag = `"${createHash('sha256').update(body).digest('hex')}"`
   if (req.headers['if-none-match'] === etag) { appendFileSync(join(dir, 'not-modified.txt'), '.'); res.writeHead(304, { etag }); return res.end() }

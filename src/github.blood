@@ -58,14 +58,6 @@ fn release_list(body: str) -> Vec<Release> fails { Error } {
     std.json.decode<Vec<Release>>(body) catch { std.json.Bad { .. } => fail .Server("GitHub sent an unexpected release list") }
 }
 
-pub fn GitHub.commit_of(g: GitHub, tag: str) -> str needs { Network } fails { Error } {
-    let path = "commits/"
-    std.enc.push_percent(mut path, tag, .Component)
-    let reply = g.get(path, "application/vnd.github.sha", .None)?
-    g.refuse_failure(path, reply)?
-    reply.body.trim()
-}
-
 pub fn GitHub.download(g: GitHub, asset: Release.Asset, dest: str) -> str needs { std.sys.Fs, Network } fails { Error } {
     Network.download(Request { url: asset.url.clone(), accept: "application/octet-stream", token: g.token.clone(), proxy: g.proxy.clone() }, dest)?
     let sha256 = file_sha256(dest)?

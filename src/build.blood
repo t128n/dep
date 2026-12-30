@@ -38,10 +38,8 @@ pub fn Session.build(mut s: Session, config: Config, c: Candidate) needs { Machi
 
 fn App.fetch(a: App, config: Config, c: Candidate, dest: str) -> Deployment.Source needs { Machine } fails { Error } {
     if c.asset.digest is .None { fail .Release("${c.asset.name} has no SHA-256 digest on GitHub; upload it again") }
-    let github = a.github(config)?
-    let commit = github.commit_of(c.tag)?
-    let sha256 = github.download(c.asset, dest)?
-    Deployment.Source { tag: c.tag.clone(), commit, asset: c.asset.name.clone(), digest: c.asset.digest.clone(), sha256 }
+    let sha256 = a.github(config)?.download(c.asset, dest)?
+    Deployment.Source { tag: c.tag.clone(), asset: c.asset.name.clone(), digest: c.asset.digest.clone(), sha256 }
 }
 
 fn App.values(a: App, config: Config, name: str) -> Map<str, str> needs { std.sys.Fs, Windows } fails { Error } {
