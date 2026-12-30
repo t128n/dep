@@ -16,11 +16,11 @@ With [mise](https://mise.jdx.dev), you don't need to download `dep.exe` first:
 mise x github:t128n/dep@latest -- dep install
 ```
 
-- [Install dep](website/src/content/docs/docs/install.md)
-- [Deploy your first app](website/src/content/docs/docs/first-app.md)
-- [What a release must look like](website/src/content/docs/docs/guides/releases.md)
-- [What dep does, and what it doesn't](website/src/content/docs/docs/index.md)
-- [Commands](website/src/content/docs/docs/reference/commands.md) and [settings](website/src/content/docs/docs/reference/app-settings.md)
+- [Install dep](https://t128n.github.io/dep/docs/install/)
+- [Deploy your first app](https://t128n.github.io/dep/docs/first-app/)
+- [What a release must look like](https://t128n.github.io/dep/docs/guides/releases/)
+- [What dep does, and what it doesn't](https://t128n.github.io/dep/docs/)
+- [Commands](https://t128n.github.io/dep/docs/reference/commands/) and [settings](https://t128n.github.io/dep/docs/reference/app-settings/)
 
 ## Develop
 
@@ -38,13 +38,13 @@ A comment is only allowed on a line with a URL. [How dep works](docs/design.md) 
 
 **Release:** add a note with [`rel add`](https://github.com/t128n/rel) to each change that users notice. CI keeps a release pull request open. Merge it to publish the next version, after the `windows` job has tested that exact `dep.exe`.
 
-**Website:** `website/` holds the landing page and the docs.
+**Website:** `website/` holds the landing page and the docs at [t128n.github.io/dep](https://t128n.github.io/dep/).
 
 ```sh
 cd website && npm ci && npm run dev
 ```
 
-GitHub Actions publishes it to GitHub Pages from `main`, once this repository is public.
+GitHub Actions publishes it to GitHub Pages from `main`.
 
 ## License
 
