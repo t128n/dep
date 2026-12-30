@@ -16,7 +16,7 @@ pub fn Session.ensure_volume(mut s: Session, path: str, seed: Option<str>) -> bo
     let building = "$path.new"
     if exists(path)? {
         if is_known { return false }
-        fail .Server("$path exists, but dep didn't create it; move it away and use `dep import`")
+        fail .Server("$path exists, but dep didn't create it; move it away and use `dep volume import`")
     }
     if is_known && !exists(building)? {
         fail .Server("volume $path is missing; put it back, or remove it from ${s.app.state_file()} to start empty")
