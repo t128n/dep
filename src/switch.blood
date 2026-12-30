@@ -30,6 +30,7 @@ pub fn Session.conclude(mut s: Session, result: Result<(), Error>) -> Outcome ne
         if op.kind is .Deploy { .. } {
             s.state.history.retain { d => d.version != version }
             s.state.history.push(op.target.clone())
+            s.state.rejected.retain { r => is_after(r.version, version) }
         }
         s.save()?
         s.app.say("[${op.target.id}] $version is live")
@@ -41,6 +42,7 @@ pub fn Session.conclude(mut s: Session, result: Result<(), Error>) -> Outcome ne
         fail e.clone()
     }
     if op.kind is .Deploy { digest, settings } {
+        s.state.rejected.retain { r => r.version != version }
         s.state.rejected.push(Rejection { version, digest: digest.clone(), settings: settings.clone(), stage: op.stage, reason: reason.clone() })
         s.save() catch { e => s.app.say("can't save the rejection yet: ${e.message()}") }
     }

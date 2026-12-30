@@ -196,6 +196,7 @@ fn step(root: str, a: App, line: str) -> (str, str) needs { Machine, Mise } fail
         "no" => return (if has(path) { "$arg exists" } else { "" }, ""),
         "lacks" => return (if text(path).contains(w[2]) { "$arg holds ${w[2]}" } else { "" }, ""),
         "holds" => return (if text(path).contains(w[2]) { "yes" } else { "$arg lacks ${w[2]}" }, "yes"),
+        "rejections" => return ("${State.load(a.state_file())?.rejected.len()}", arg),
         "check" => return (try { check_file(path)?; "fine" } catch { e => e.message() }, cut.after),
         "app" => return (if text("$root/sim/dep-billing.state") == "running" { text("${text("$root/sim/serving")}/billing.exe") } else { "nothing" }, arg),
         "secret" => return (try { match w[1] {
